@@ -5,9 +5,14 @@
 //! bindings, `wasip3` for async Preview 3 bindings, or both when a consumer
 //! needs to compile both adapters.
 
-#[cfg(not(any(feature = "wasip2", feature = "wasip3", feature = "workers")))]
+#[cfg(not(any(
+    feature = "wasip2",
+    feature = "wasip3",
+    feature = "workers",
+    feature = "aws"
+)))]
 compile_error!(
-    "enable at least one of the `wasip2`, `wasip3` or `workers` features"
+    "enable at least one of the `wasip2`, `wasip3`, `workers` or `aws` features"
 );
 
 mod executor;
@@ -170,6 +175,21 @@ pub mod workers {
     /// Commonly used Cloudflare Workers integration types.
     pub mod prelude {
         pub use super::{Handler, HandlerError, init_workers_spawner};
+        pub use crate::prelude::*;
+    }
+}
+
+/// AWS Lambda integration.
+#[cfg(feature = "aws")]
+pub mod aws {
+    pub use crate::{
+        executor::init_aws_spawner,
+        handler::aws::{Handler, HandlerError},
+    };
+
+    /// Commonly used AWS Lambda integration types.
+    pub mod prelude {
+        pub use super::{Handler, HandlerError, init_aws_spawner};
         pub use crate::prelude::*;
     }
 }

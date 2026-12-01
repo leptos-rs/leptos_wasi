@@ -1,0 +1,8 @@
+# `getrandom` refuses to pick a backend on wasm32-unknown-unknown without an
+# explicit choice. The `wasm_js` backend is the right one for the hydration
+# bundle in the browser; only the wasm target needs these flags.
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "--cfg", "getrandom_backend=\"wasm_js\"",
+  "--check-cfg", "cfg(getrandom_backend,values(\"wasm_js\"))",
+]

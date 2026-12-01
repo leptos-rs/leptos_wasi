@@ -73,3 +73,8 @@ pub use p3::{Wasip3Executor, init_wasip3_spawner};
 mod workers;
 #[cfg(feature = "workers")]
 pub use workers::{WorkersExecutor, init_workers_spawner};
+
+#[cfg(feature = "aws")]
+mod aws;
+#[cfg(feature = "aws")]
+pub use aws::init_aws_spawner;
