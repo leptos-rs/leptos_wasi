@@ -738,9 +738,19 @@ jobs:
         run: |
           set -euo pipefail
           wrangler dev --port 8787 --ip 127.0.0.1 >/tmp/wrangler-dev.log 2>&1 &
-          for i in $(seq 1 40); do
-            curl -sf -o /dev/null http://127.0.0.1:8787/ && break || sleep 5
+          # wrangler cannot answer until its [build] command finishes, and a
+          # cold release build of the hydrate bundle plus the worker module
+          # takes minutes. Poll generously; on timeout, surface the build
+          # log instead of failing the first grep with no context.
+          READY=0
+          for i in $(seq 1 120); do
+            curl -sf -o /dev/null http://127.0.0.1:8787/ && READY=1 && break || sleep 5
           done
+          if [ "$READY" != 1 ]; then
+            echo "--- wrangler never became ready; build log tail:"
+            tail -60 /tmp/wrangler-dev.log || true
+            exit 1
+          fi
           echo "--- SSR must render the counter markup"
           curl -sf http://127.0.0.1:8787/ | grep -q 'class="counter"'
           echo "--- resolved count must stream into the HTML"
