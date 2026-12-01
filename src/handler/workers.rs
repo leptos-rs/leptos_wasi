@@ -66,8 +66,12 @@ impl Handler {
     ) -> Result<Self, HandlerError> {
         use http_body_util::BodyExt;
 
+        // worker::Delay is millisecond-granular and wraps beyond i32::MAX
+        // milliseconds; clamp the budget into the range the timer can
+        // represent rather than truncating or wrapping it.
         let expiry = config.request_body_timeout_ns().map(|nanoseconds| {
-            ::worker::Delay::from(std::time::Duration::from_nanos(nanoseconds))
+            let millis = (nanoseconds / 1_000_000).clamp(1, 2_147_483_647);
+            ::worker::Delay::from(std::time::Duration::from_millis(millis))
         });
         // `worker::Error` is not `Send`, which the shared ingest cannot
         // accept. The variants a request stream can raise carry nothing

@@ -1,6 +1,8 @@
 mod app;
 
 #[cfg(feature = "ssr")]
+mod counter_do;
+#[cfg(feature = "ssr")]
 mod server;
 
 /// This is the entrypoint called by the JS "igniter" script.

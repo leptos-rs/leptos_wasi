@@ -701,3 +701,54 @@ jobs:
           path: soak-${{ matrix.host }}-${{ matrix.preview }}-*.json
           if-no-files-found: error
           retention-days: 14
+
+  workers-smoke:
+    name: Workers smoke / miniflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master
+        with:
+          toolchain: "1.99.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: examples/cf-counter -> target
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install cargo-leptos and worker-build
+        run: cargo binstall --no-confirm cargo-leptos worker-build
+
+      - name: Install wrangler
+        run: npm install --global wrangler@4.170.0
+
+      # Runtime coverage the host lanes cannot give: the worker booted in
+      # miniflare's real workerd, answering SSR and Durable Object server
+      # function roundtrips.
+      - name: Smoke the counter in workerd
+        working-directory: examples/cf-counter
+        run: |
+          set -euo pipefail
+          wrangler dev --port 8787 --ip 127.0.0.1 >/tmp/wrangler-dev.log 2>&1 &
+          for i in $(seq 1 40); do
+            curl -sf -o /dev/null http://127.0.0.1:8787/ && break || sleep 5
+          done
+          echo "--- SSR must render the counter markup"
+          curl -sf http://127.0.0.1:8787/ | grep -q 'class="counter"'
+          echo "--- resolved count must stream into the HTML"
+          curl -sf http://127.0.0.1:8787/ | grep -q '__RESOLVED_RESOURCES'
+          echo "--- increments must be distinct and sequential"
+          ONE=$(curl -sf -X POST http://127.0.0.1:8787/api/increment_count7910323629845074074 \
+            -H 'Content-Type: application/json' -d '{}')
+          TWO=$(curl -sf -X POST http://127.0.0.1:8787/api/increment_count7910323629845074074 \
+            -H 'Content-Type: application/json' -d '{}')
+          echo "increments: $ONE $TWO"
+          test "$((ONE + 1))" = "$TWO"
