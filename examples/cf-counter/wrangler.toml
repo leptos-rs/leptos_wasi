@@ -13,13 +13,18 @@ command = "cargo leptos build --release && LEPTOS_OUTPUT_NAME=cf_counter worker-
 [assets]
 directory = "./target/site"
 
-# Workers KV backing store for the counter server functions. The preview id
-# is what `wrangler dev` uses locally; create real namespaces with
-# `wrangler kv namespace create COUNTER` before deploying.
-[[kv_namespaces]]
-binding = "COUNTER"
-id = "00000000000000000000000000000000"
-preview_id = "00000000000000000000000000000000"
+# The counter's authoritative store. One named object ("counter") holds the
+# total; increments are transactional inside the object, so concurrent or
+# cross-region clicks cannot lose updates the way the KV version could.
+# Durable Objects need no provisioning: the binding and migration below are
+# the whole setup.
+[[durable_objects.bindings]]
+name = "COUNTER"
+class_name = "Counter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Counter"]
 
 [observability]
 enabled = true

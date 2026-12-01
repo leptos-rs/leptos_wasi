@@ -4,7 +4,39 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Added
+
+- Cloudflare Workers support behind the `workers` feature, a third runtime
+  target alongside the WASI adapters. workerd implements neither the
+  component model nor WASI Preview 2/3, so the same application source
+  compiles to `wasm32-unknown-unknown` with workers-rs 0.9 for Cloudflare
+  and to `wasm32-wasip2` for Spin/SpinKube. `workers::Handler` mirrors the
+  Preview 3 handler - both runtimes stream bodies through
+  `http_body::Body` - and shares the ingest path with it through the new
+  internal `handler::ingest` module: content-length validation, size and
+  time limits, and policy rejection behave identically. The body deadline
+  is a JavaScript timer clamped into the millisecond range `worker::Delay`
+  can represent; task spawning goes to the JS microtask queue through
+  `init_workers_spawner`. The `tracing` feature stays inert in this
+  adapter because the runtime exposes no wall clock without constructing
+  a `Date` per span. `getrandom`'s `wasm_js` backend is feature-unified on
+  both getrandom generations, so applications only add the rustflags cfg.
+- `examples/cf-counter`: streaming SSR inside a Cloudflare Worker with
+  server functions backed by a Durable Object, verified in production.
+  Warm increments complete in ~120-140 ms and concurrent clicks within
+  one second return distinct sequential totals - the KV version needed
+  ~1.5 s and lost increments to cross-region cache staleness. Static
+  assets serve through Workers Static Assets without invoking the worker.
+  A `workflow_dispatch` deploy workflow provisions nothing and deploys
+  from a fork; Cloudflare's Deploy-button flow was evaluated and rejected
+  because Workers Builds has no Rust toolchain.
+- `ci-workers` and `workers-smoke` lanes: host and wasm-target clippy,
+  tests and docs for the feature, plus a miniflare boot of the example in
+  real workerd asserting SSR markup, streamed resource resolution, and
+  sequential increments.
+
 
 - `wasip3::HandlerError::into_error_code` so a Preview 3 guest can return a
   recovered WASI `ErrorCode` instead of wiping every handler failure to

@@ -2,10 +2,9 @@
 
 Two contracts are in force. They are not the same tuple.
 
-The package version stays `leptos-wasi-runtime` 0.4.2. crates.io 0.4.2
-(2026-08-05) is older than git `6727a21` and still declares `wasip3` 0.7.0.
-Downstream guests that need `wasip3` 0.9 should git-depend on this revision.
-There is no 0.5.0-alpha.3 release of this crate.
+The package version is `leptos-wasi-runtime` 0.5.0, the first release
+carrying the Cloudflare Workers adapter. crates.io 0.4.2 (2026-08-05)
+predates it and still declares `wasip3` 0.7.0.
 
 ## Library pins on this revision
 

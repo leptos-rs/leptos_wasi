@@ -701,3 +701,87 @@ jobs:
           path: soak-${{ matrix.host }}-${{ matrix.preview }}-*.json
           if-no-files-found: error
           retention-days: 14
+
+  workers-smoke:
+    name: Workers smoke / miniflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master
+        with:
+          toolchain: "1.99.0"
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: examples/cf-counter -> target
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install cargo-leptos and worker-build
+        run: cargo binstall --no-confirm cargo-leptos worker-build
+
+      - name: Install wrangler
+        run: npm install --global wrangler@4.170.0
+
+      # Runtime coverage the host lanes cannot give: the worker booted in
+      # miniflare's real workerd, answering SSR and Durable Object server
+      # function roundtrips.
+      - name: Smoke the counter in workerd
+        working-directory: examples/cf-counter
+        run: |
+          set -euo pipefail
+          wrangler dev --port 8787 --ip 127.0.0.1 >/tmp/wrangler-dev.log 2>&1 &
+          # wrangler cannot answer until its [build] command finishes, and a
+          # cold release build of the hydrate bundle plus the worker module
+          # takes minutes. Poll generously; on timeout, surface the build
+          # log instead of failing the first grep with no context.
+          READY=0
+          for i in $(seq 1 120); do
+            curl -sf -o /dev/null http://127.0.0.1:8787/ && READY=1 && break || sleep 5
+          done
+          if [ "$READY" != 1 ]; then
+            echo "--- wrangler never became ready; build log tail:"
+            tail -60 /tmp/wrangler-dev.log || true
+            exit 1
+          fi
+          echo "--- SSR must render the counter markup"
+          HTML=$(curl -sf http://127.0.0.1:8787/)
+          echo "$HTML" | grep -q 'class="counter"'
+          echo "--- resolved count must stream into the HTML"
+          echo "$HTML" | grep -q '__RESOLVED_RESOURCES'
+          echo "--- increments must be distinct and sequential"
+          # The server function URL carries a hash that varies with the
+          # build, so a hardcoded path 404s on exactly the CI/toolchain
+          # combinations this lane exists to cover. The app itself
+          # advertises the live URL in the ActionForm's action attribute;
+          # testing that URL tests the real contract.
+          FN_PATH=$(echo "$HTML" | grep -oEm1 'action="/api/increment_count[0-9]*"' | grep -oEm1 '/api/[a-z_0-9]*')
+          if [ -z "$FN_PATH" ]; then
+            echo "no increment server function advertised in the SSR html"
+            exit 1
+          fi
+          increment() {
+            curl -sS -o /tmp/incr-resp.txt -w '%{http_code}' -X POST "http://127.0.0.1:8787$FN_PATH" \
+              -H 'Content-Type: application/json' -d '{}'
+          }
+          CODE=$(increment)
+          if [ "$CODE" != "200" ]; then
+            echo "first increment POST answered HTTP $CODE: $(cat /tmp/incr-resp.txt)"
+            exit 1
+          fi
+          ONE=$(cat /tmp/incr-resp.txt)
+          CODE=$(increment)
+          if [ "$CODE" != "200" ]; then
+            echo "second increment POST answered HTTP $CODE: $(cat /tmp/incr-resp.txt)"
+            exit 1
+          fi
+          TWO=$(cat /tmp/incr-resp.txt)
+          echo "increments: $ONE $TWO via $FN_PATH"
+          test "$((ONE + 1))" = "$TWO"

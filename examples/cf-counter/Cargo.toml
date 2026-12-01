@@ -28,6 +28,7 @@ ssr = [
   "dep:http",
   "dep:leptos_wasi",
   "dep:worker",
+  "dep:wasm-bindgen",
 ]
 
 [profile.wasm-release]
