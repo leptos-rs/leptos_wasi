@@ -40,6 +40,7 @@ the Rust compilation target.
 | `wasip3` | No | Preview 3 async HTTP adapter and host task spawner |
 | `workers` | No | Cloudflare Workers adapter (requires `--target wasm32-unknown-unknown`) |
 | `aws` | No | AWS Lambda adapter (native binary on tokio, no wasm target) |
+| `serve` | No | Native HTTP server adapter for container platforms (Cloud Run, Azure Container Apps, bare metal) |
 | `islands-router` | No | Request-aware Leptos islands-router SSR |
 | `tracing` | No | Structured request spans without installing a subscriber |
 
@@ -47,21 +48,21 @@ Preview 2:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1" }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2" }
 ```
 
 Preview 3:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["wasip3"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["wasip3"] }
 ```
 
 Both adapters in one build:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", features = ["wasip3", "islands-router"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", features = ["wasip3", "islands-router"] }
 ```
 
 The features are additive. Enabling `wasip3` does not disable or replace the
@@ -303,7 +304,7 @@ component, built from the same application code.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["workers"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["workers"] }
 ```
 
 ```rust
@@ -356,7 +357,7 @@ platform serializes one response object per invocation.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["aws"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["aws"] }
 ```
 
 ```rust
@@ -390,6 +391,55 @@ Server functions run inside the same invocation and reach DynamoDB, S3, or
 any other AWS service through the regular SDKs - see `examples/aws-counter`
 for the complete shape, including why static assets embed in the binary and
 why the static handler is scoped to `/pkg`.
+
+### Native server entrypoint (Cloud Run, containers, bare metal)
+
+The `serve` feature covers every platform that hands the application a port
+and expects HTTP on it. Bodies stream in both directions - progressive SSR
+flushing reaches the client - and `serve::run` bundles the harness: spawner
+install, listener, per-connection hyper serving, and SIGTERM-aware shutdown.
+
+```toml
+[dependencies]
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["serve"] }
+```
+
+```rust
+use leptos_wasi::serve::prelude::{Handler, run};
+
+#[tokio::main]
+async fn main() {
+    let conf = get_configuration(None).expect("leptos configuration");
+    let leptos_options = conf.leptos_options;
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(8080);
+    // The closure's error type is boxed so ingest, registration, and
+    // render errors all convert into one shape.
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+    run(([0, 0, 0, 0], port).into(), move |request| {
+        let leptos_options = leptos_options.clone();
+        async move {
+            let handler = Handler::build(request).await?;
+            let handler = handler
+                .with_server_fn::<GetCount>()
+                .generate_routes(App)?;
+            let response = handler
+                .handle_with_context(move || shell(leptos_options.clone()), || {})
+                .await?;
+            Ok::<_, Error>(response)
+        }
+    })
+    .await
+    .expect("server must serve");
+}
+```
+
+`serve::run` takes any `Fn(Request) -> Future` closure once per request;
+applications needing their own listener logic use `serve::Handler` directly
+and drive hyper themselves. `examples/gcp-counter` is the complete shape,
+including the Dockerfile that is the whole Cloud Run artifact.
 
 ## Request policy
 

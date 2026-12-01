@@ -1,4 +1,4 @@
-//! Async executors for WASI Preview 2 and Preview 3, and Cloudflare Workers.
+//! Async executors for WASI Preview 2 and Preview 3, and the hosted adapters.
 //!
 //! WASI Preview 2 uses a single-threaded [`futures`] executor and bridges
 //! `wasi::io::poll::Pollable` resources into Rust futures. WASI Preview 3
@@ -74,7 +74,15 @@ mod workers;
 #[cfg(feature = "workers")]
 pub use workers::{WorkersExecutor, init_workers_spawner};
 
+#[cfg(any(feature = "aws", feature = "serve"))]
+mod tokio_spawner;
+
 #[cfg(feature = "aws")]
 mod aws;
 #[cfg(feature = "aws")]
 pub use aws::init_aws_spawner;
+
+#[cfg(feature = "serve")]
+mod serve;
+#[cfg(feature = "serve")]
+pub use serve::init_serve_spawner;

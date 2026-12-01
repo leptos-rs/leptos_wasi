@@ -22,9 +22,9 @@ struct Assets;
 #[cfg(feature = "ssr")]
 fn serve_embedded(path: String) -> Option<leptos_wasi::response::Body> {
     // The callback receives the request path with the `/pkg` prefix already
-    // stripped. Everything leptos emits - hydration bundle, compiled css,
-    // verbatim assets from `public/pkg` - lives under that prefix, so the
-    // lookup mirrors target/site/pkg directly.
+    // stripped. Everything leptos emits - the hydration bundle and the
+    // compiled css - lives under that prefix, so the lookup mirrors
+    // target/site/pkg directly.
     let file = Assets::get(&format!("pkg/{path}"))?;
     Some(leptos_wasi::response::Body::Sync(
         file.data.to_vec().into(),

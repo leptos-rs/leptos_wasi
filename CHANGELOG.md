@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-02
+
+### Added
+
+- Native HTTP server support behind the `serve` feature, the adapter for
+  container-shaped platforms: Cloud Run, Azure Container Apps, Fly, bare
+  VPSs. It is the inverse of Lambda in everything that shapes an adapter -
+  request bodies genuinely stream, so the ingest size policy applies while
+  bytes flow and the read deadline defends against stalled clients, and
+  rendered responses pass to hyper uncollected, so progressive SSR flushing
+  reaches the client. `serve::run` bundles the harness - spawner install,
+  listener, per-connection serving, SIGTERM-aware accept shutdown - while
+  `serve::Handler` stays available for applications driving their own
+  listener. Tokio spawner initialization is shared across native adapters
+  because the underlying executor is one global slot.
+- `examples/gcp-counter`: streaming SSR on Cloud Run with server functions
+  persisting the counter in Firestore transactions - contention retries
+  the read-modify-write so increments never lose updates. Validated end to
+  end against the Firestore emulator's real gRPC implementation.
+
+### Fixed
+
+- `examples/aws-counter`: the stylesheet moved to cargo-leptos' `style-file`
+  pipeline. The layout it shipped put the css in `public/pkg`, which
+  `cargo leptos build` refuses outright - the example never survived a
+  rebuild in that shape.
+
 ## [0.5.1] - 2026-12-01
 
 ### Added

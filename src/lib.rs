@@ -9,10 +9,11 @@
     feature = "wasip2",
     feature = "wasip3",
     feature = "workers",
-    feature = "aws"
+    feature = "aws",
+    feature = "serve"
 )))]
 compile_error!(
-    "enable at least one of the `wasip2`, `wasip3`, `workers` or `aws` features"
+    "enable at least one of the `wasip2`, `wasip3`, `workers`, `aws` or `serve` features"
 );
 
 mod executor;
@@ -179,6 +180,10 @@ pub mod workers {
     }
 }
 
+#[cfg(feature = "serve")]
+#[path = "serve.rs"]
+mod serve_harness;
+
 /// AWS Lambda integration.
 #[cfg(feature = "aws")]
 pub mod aws {
@@ -190,6 +195,27 @@ pub mod aws {
     /// Commonly used AWS Lambda integration types.
     pub mod prelude {
         pub use super::{Handler, HandlerError, init_aws_spawner};
+        pub use crate::prelude::*;
+    }
+}
+
+#[cfg(feature = "serve")]
+/// Native HTTP server integration for container-shaped platforms.
+pub mod serve {
+    pub use crate::{
+        executor::init_serve_spawner,
+        handler::serve::{Handler, HandlerError},
+        serve_harness::ServeError,
+        serve_harness::run,
+    };
+    pub use hyper::body::Incoming;
+
+    /// Commonly used native server integration types.
+    pub mod prelude {
+        pub use super::{
+            Handler, HandlerError, Incoming, ServeError, init_serve_spawner,
+            run,
+        };
         pub use crate::prelude::*;
     }
 }

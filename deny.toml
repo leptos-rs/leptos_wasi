@@ -12,6 +12,11 @@ ignore = [
     "RUSTSEC-2026-0173", # proc-macro-error2, unmaintained (via Leptos 0.8)
     "RUSTSEC-2026-0249", # smartstring, unmaintained (via routefinder)
     "RUSTSEC-2026-0543", # chrono, unmaintained; non-optional in worker 0.9, no fixed release
+    # tokio AsyncFd constructors take any AsRawFd without ownership proof.
+    # Unsoundness requires explicitly misusing the API with foreign fds;
+    # nothing in this tree constructs an AsyncFd, and fixing it upstream is
+    # a breaking change with no patched release.
+    "RUSTSEC-2026-0386",
 ]
 
 [licenses]

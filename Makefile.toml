@@ -90,6 +90,20 @@ args = [
     "warnings",
 ]
 
+[tasks.clippy-serve]
+command = "cargo"
+args = [
+    "clippy",
+    "--locked",
+    "--all-targets",
+    "--no-default-features",
+    "--features",
+    "serve",
+    "--",
+    "-D",
+    "warnings",
+]
+
 [tasks.clippy-dual]
 command = "cargo"
 args = [
@@ -146,6 +160,16 @@ args = [
     "--no-default-features",
     "--features",
     "aws",
+]
+
+[tasks.test-serve]
+command = "cargo"
+args = [
+    "test",
+    "--locked",
+    "--no-default-features",
+    "--features",
+    "serve",
 ]
 
 [tasks.test-dual]
@@ -209,6 +233,18 @@ args = [
     "--no-default-features",
     "--features",
     "aws",
+]
+
+[tasks.doc-serve]
+env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
+command = "cargo"
+args = [
+    "doc",
+    "--locked",
+    "--no-deps",
+    "--no-default-features",
+    "--features",
+    "serve",
 ]
 
 [tasks.doc-dual]
@@ -291,6 +327,14 @@ dependencies = [
     "doc-aws",
 ]
 
+[tasks.ci-serve]
+dependencies = [
+    "fmt",
+    "clippy-serve",
+    "test-serve",
+    "doc-serve",
+]
+
 [tasks.ci]
 dependencies = [
     "ci-default",
@@ -299,6 +343,7 @@ dependencies = [
     "ci-dual",
     "ci-workers",
     "ci-aws",
+    "ci-serve",
     "api-fixtures",
 ]
 
