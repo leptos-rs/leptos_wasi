@@ -326,7 +326,8 @@ pub enum ResponseError {
     feature = "wasip3",
     feature = "workers",
     feature = "aws",
-    feature = "serve"
+    feature = "serve",
+    feature = "edge"
 ))]
 impl http_body::Body for Body {
     type Data = Bytes;

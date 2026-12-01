@@ -86,3 +86,8 @@ pub use aws::init_aws_spawner;
 mod serve;
 #[cfg(feature = "serve")]
 pub use serve::init_serve_spawner;
+
+#[cfg(feature = "edge")]
+mod edge;
+#[cfg(feature = "edge")]
+pub use edge::{EdgeExecutor, init_edge_spawner};

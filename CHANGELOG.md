@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.4] - 2026-12-02
+
+### Added
+
+- `edge` feature: the WinterCG adapter for Netlify Edge Functions, Vercel
+  Edge, and other standard Fetch API isolate runtimes. Where the Cloudflare
+  handler relies on the vendor's `worker` crate, this target carries none:
+  the `web_sys`/`http` conversions are implemented directly, with
+  `wasm-streams` bridging both directions. Request bodies stream through
+  the shared ingest - size policy and read deadline apply while bytes
+  arrive - and rendered responses leave as a `ReadableStream` uncollected,
+  so progressive SSR flushing reaches the client.
+- `examples/netlify-counter`: the whole application compiled to one wasm
+  module running in the isolate. Validated end to end in real Deno: SSR
+  with correct hydration references, atomic `INCR` increments through the
+  Upstash REST shape, streaming SSR. Documents the edge-specific facts:
+  `LEPTOS_OUTPUT_NAME` is compile-time env on wasm, and `SendWrapper`
+  witnesses the single-threaded invariant for JavaScript-valued futures.
+
 ## [0.5.3] - 2026-12-02
 
 ### Added

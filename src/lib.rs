@@ -10,10 +10,11 @@
     feature = "wasip3",
     feature = "workers",
     feature = "aws",
-    feature = "serve"
+    feature = "serve",
+    feature = "edge"
 )))]
 compile_error!(
-    "enable at least one of the `wasip2`, `wasip3`, `workers`, `aws` or `serve` features"
+    "enable at least one of the `wasip2`, `wasip3`, `workers`, `aws`, `serve` or `edge` features"
 );
 
 mod executor;
@@ -183,6 +184,22 @@ pub mod workers {
 #[cfg(feature = "serve")]
 #[path = "serve.rs"]
 mod serve_harness;
+
+/// `WinterCG` edge integration: Netlify Edge Functions, Vercel Edge, and
+/// other standard Fetch API isolate runtimes.
+#[cfg(feature = "edge")]
+pub mod edge {
+    pub use crate::{
+        executor::{EdgeExecutor, init_edge_spawner},
+        handler::edge::{Handler, HandlerError},
+    };
+
+    /// Commonly used edge integration types.
+    pub mod prelude {
+        pub use super::{Handler, HandlerError, init_edge_spawner};
+        pub use crate::prelude::*;
+    }
+}
 
 /// AWS Lambda integration.
 #[cfg(feature = "aws")]

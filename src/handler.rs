@@ -17,7 +17,8 @@ mod http_util;
     feature = "wasip3",
     feature = "workers",
     feature = "aws",
-    feature = "serve"
+    feature = "serve",
+    feature = "edge"
 ))]
 mod ingest;
 mod policy;
@@ -37,6 +38,9 @@ pub mod workers;
 
 #[cfg(feature = "aws")]
 pub mod aws;
+
+#[cfg(feature = "edge")]
+pub mod edge;
 
 #[cfg(feature = "serve")]
 pub mod serve;

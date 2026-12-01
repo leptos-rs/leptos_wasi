@@ -41,6 +41,7 @@ the Rust compilation target.
 | `workers` | No | Cloudflare Workers adapter (requires `--target wasm32-unknown-unknown`) |
 | `aws` | No | AWS Lambda adapter (native binary on tokio, no wasm target) |
 | `serve` | No | Native HTTP server adapter for container platforms (Cloud Run, Azure Container Apps, bare metal) |
+| `edge` | wasm32 | WinterCG isolate adapter (Netlify Edge, Vercel Edge) - one wasm module, streaming in both directions |
 | `islands-router` | No | Request-aware Leptos islands-router SSR |
 | `tracing` | No | Structured request spans without installing a subscriber |
 
@@ -48,21 +49,21 @@ Preview 2:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2" }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4" }
 ```
 
 Preview 3:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["wasip3"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["wasip3"] }
 ```
 
 Both adapters in one build:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", features = ["wasip3", "islands-router"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", features = ["wasip3", "islands-router"] }
 ```
 
 The features are additive. Enabling `wasip3` does not disable or replace the
@@ -304,7 +305,7 @@ component, built from the same application code.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["workers"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["workers"] }
 ```
 
 ```rust
@@ -357,7 +358,7 @@ platform serializes one response object per invocation.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["aws"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["aws"] }
 ```
 
 ```rust
@@ -401,7 +402,7 @@ install, listener, per-connection hyper serving, and SIGTERM-aware shutdown.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.2", default-features = false, features = ["serve"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["serve"] }
 ```
 
 ```rust

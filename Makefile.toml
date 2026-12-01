@@ -104,6 +104,20 @@ args = [
     "warnings",
 ]
 
+[tasks.clippy-edge]
+command = "cargo"
+args = [
+    "clippy",
+    "--locked",
+    "--all-targets",
+    "--no-default-features",
+    "--features",
+    "edge",
+    "--",
+    "-D",
+    "warnings",
+]
+
 [tasks.clippy-dual]
 command = "cargo"
 args = [
@@ -170,6 +184,16 @@ args = [
     "--no-default-features",
     "--features",
     "serve",
+]
+
+[tasks.test-edge]
+command = "cargo"
+args = [
+    "test",
+    "--locked",
+    "--no-default-features",
+    "--features",
+    "edge",
 ]
 
 [tasks.test-dual]
@@ -245,6 +269,18 @@ args = [
     "--no-default-features",
     "--features",
     "serve",
+]
+
+[tasks.doc-edge]
+env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
+command = "cargo"
+args = [
+    "doc",
+    "--locked",
+    "--no-deps",
+    "--no-default-features",
+    "--features",
+    "edge",
 ]
 
 [tasks.doc-dual]
@@ -333,6 +369,14 @@ dependencies = [
     "clippy-serve",
     "test-serve",
     "doc-serve",
+]
+
+[tasks.ci-edge]
+dependencies = [
+    "fmt",
+    "clippy-edge",
+    "test-edge",
+    "doc-edge",
 ]
 
 [tasks.ci]
