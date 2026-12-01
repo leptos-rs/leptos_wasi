@@ -25,6 +25,19 @@ posts to a server function that increments the count in a local KV namespace.
 
 ## Deploy
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/codeitlikemiley/leptos_wasi)
+
+The button forks the repository, installs the Cloudflare secrets on the fork,
+and fires `.github/workflows/deploy-cf-counter.yml`, which builds the worker,
+provisions the `COUNTER` KV namespace into the clicker's account (reusing it
+on repeat runs), and deploys. Two honest limitations: the fork is of the whole
+library repository because the example lives in a subdirectory, and the button
+deploys the default branch, so it only exists once this branch merges. SSR
+needs the paid plan regardless of how deployment happens - a free-plan deploy
+succeeds but rendering routinely blows the 10 ms CPU budget.
+
+Manual deploy works too:
+
 ```sh
 wrangler kv namespace create COUNTER   # paste the id into wrangler.toml
 wrangler deploy
