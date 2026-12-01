@@ -41,6 +41,8 @@ jobs:
             task: ci-wasip3
           - runtime: WASIp2 + WASIp3 + optional features
             task: ci-dual
+          - runtime: Cloudflare Workers
+            task: ci-workers
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -49,6 +51,7 @@ jobs:
         with:
           toolchain: "1.99.0"
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
 

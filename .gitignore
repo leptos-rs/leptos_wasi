@@ -40,3 +40,7 @@ tests/.spin/
 # Python bytecode from the script test suites
 __pycache__/
 *.pyc
+
+# Cloudflare Workers example artifacts
+examples/cf-counter/build/
+examples/cf-counter/.wrangler/

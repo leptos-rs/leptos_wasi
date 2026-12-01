@@ -1,32 +1,29 @@
 //! WASI Preview 3 request handler.
 
-use http_body_util::{BodyExt, Limited};
-
-#[cfg(feature = "tracing")]
-use std::pin::Pin;
-#[cfg(feature = "tracing")]
-use std::time::Instant;
-
-use bytes::Bytes;
-#[cfg(feature = "tracing")]
-use http::StatusCode;
-use http::{Request, Uri};
-use leptos::IntoView;
-use server_fn::ServerFn;
-use thiserror::Error;
-
-use super::builder::common_handler_methods;
-use super::core::HandlerCore;
-use super::policy::{
-    HandlerConfig, RegistrationError, RequestPolicyError, policy_response,
-    validate_content_length,
-};
-use super::server_fns::{ReqBody, ResBody};
 #[cfg(feature = "tracing")]
 use super::trace::{
     TraceHandle, trace_finish, trace_first_byte, trace_policy_rejection,
 };
+use super::{
+    builder::common_handler_methods,
+    core::HandlerCore,
+    ingest::{Ingested, ingest},
+    policy::{HandlerConfig, RegistrationError, policy_response},
+    server_fns::{ReqBody, ResBody},
+};
+#[cfg(feature = "tracing")]
+use crate::instant::Instant;
 use crate::{__private::ServerWithBody, response::Body};
+use bytes::Bytes;
+#[cfg(feature = "tracing")]
+use http::StatusCode;
+use http::{Request, Uri};
+use http_body_util::BodyExt as _;
+use leptos::IntoView;
+use server_fn::ServerFn;
+#[cfg(feature = "tracing")]
+use std::pin::Pin;
+use thiserror::Error;
 
 /// Errors returned by the WASI Preview 3 handler.
 #[derive(Debug, Error)]
@@ -57,16 +54,18 @@ impl HandlerError {
     }
 }
 
-#[derive(Debug)]
-enum Ingested {
-    Collected {
-        parts: http::request::Parts,
-        body: Bytes,
-    },
-    Rejected {
-        parts: http::request::Parts,
-        policy: RequestPolicyError,
-    },
+/// Maps an ingest transport failure to the WASI error the host understands.
+///
+/// A body read failure the host reported carries its own `ErrorCode`; a
+/// failure from anywhere else becomes `InternalError`.
+fn wasi_ingest_error(
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> HandlerError {
+    let code = error.downcast::<::wasip3::http::types::ErrorCode>().map_or(
+        ::wasip3::http::types::ErrorCode::InternalError(None),
+        |code| *code,
+    );
+    HandlerError::Wasi(code)
 }
 
 /// Leptos request handler for WASI Preview 3.
@@ -104,7 +103,9 @@ impl Handler {
         let expiry = config
             .request_body_timeout_ns()
             .map(::wasip3::clocks::monotonic_clock::wait_for);
-        let ingested = ingest(request, config, expiry).await?;
+        let ingested = ingest(request, config, expiry)
+            .await
+            .map_err(wasi_ingest_error)?;
         Ok(Self::from_ingested(
             ingested,
             config,
@@ -178,71 +179,6 @@ impl Handler {
         let _ = (trace, status);
         ::wasip3::http_compat::http_into_wasi_response(response)
             .map_err(HandlerError::Wasi)
-    }
-}
-
-/// `select` prefers the collect side when both are ready.
-async fn ingest<B, Exp>(
-    request: Request<B>,
-    config: HandlerConfig,
-    expiry: Option<Exp>,
-) -> Result<Ingested, HandlerError>
-where
-    B: http_body::Body,
-    B::Data: bytes::Buf,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
-    Exp: std::future::Future<Output = ()>,
-{
-    let (parts, body) = request.into_parts();
-    if let Err(policy) =
-        validate_content_length(&parts.headers, config.max_request_body_size())
-    {
-        return Ok(Ingested::Rejected { parts, policy });
-    }
-
-    let body = Limited::new(body, config.max_request_body_size());
-    let collected = match expiry {
-        None => body.collect().await,
-        Some(expiry) => {
-            let collect = std::pin::pin!(body.collect());
-            let expiry = std::pin::pin!(expiry);
-            match futures::future::select(collect, expiry).await {
-                futures::future::Either::Left((collected, _)) => collected,
-                futures::future::Either::Right(((), _)) => {
-                    let nanoseconds =
-                        config.request_body_timeout_ns().unwrap_or(0);
-                    return Ok(Ingested::Rejected {
-                        parts,
-                        policy: RequestPolicyError::BodyReadTimeout {
-                            nanoseconds,
-                        },
-                    });
-                }
-            }
-        }
-    };
-
-    match collected {
-        Ok(body) => Ok(Ingested::Collected {
-            parts,
-            body: body.to_bytes(),
-        }),
-        Err(error) if error.is::<http_body_util::LengthLimitError>() => {
-            Ok(Ingested::Rejected {
-                parts,
-                policy: RequestPolicyError::BodyTooLarge {
-                    limit: config.max_request_body_size(),
-                },
-            })
-        }
-        Err(error) => {
-            let code =
-                error.downcast::<::wasip3::http::types::ErrorCode>().map_or(
-                    ::wasip3::http::types::ErrorCode::InternalError(None),
-                    |code| *code,
-                );
-            Err(HandlerError::Wasi(code))
-        }
     }
 }
 
@@ -342,186 +278,37 @@ impl<B> Drop for TraceBody<B> {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
+    use super::{Handler, HandlerError, Ingested, wasi_ingest_error};
+    use crate::handler::{
+        core::Selection,
+        policy::{HandlerConfig, RequestPolicyError},
+    };
     use bytes::Bytes;
-    use futures::executor::block_on;
-    use http::{Request, StatusCode, header::CONTENT_LENGTH};
-    use http_body::{Body, Frame};
-    use http_body_util::Full;
-
-    use super::{Handler, HandlerError, Ingested, ingest};
-    use crate::handler::core::Selection;
-    use crate::handler::policy::{HandlerConfig, RequestPolicyError};
-
-    struct PendingBody;
-
-    impl Body for PendingBody {
-        type Data = Bytes;
-        type Error = Infallible;
-
-        fn poll_frame(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-            Poll::Pending
-        }
-    }
-
-    struct FailBody(Option<::wasip3::http::types::ErrorCode>);
-
-    impl Body for FailBody {
-        type Data = Bytes;
-        type Error = ::wasip3::http::types::ErrorCode;
-
-        fn poll_frame(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-            let this = self.get_mut();
-            Poll::Ready(Some(Err(this.0.take().unwrap_or(
-                ::wasip3::http::types::ErrorCode::InternalError(None),
-            ))))
-        }
-    }
+    use http::{Request, StatusCode};
 
     #[test]
-    fn content_length_over_the_limit_is_rejected_before_collect() {
-        let request = Request::builder()
-            .header(CONTENT_LENGTH, "9")
-            .body(Full::new(Bytes::new()))
-            .expect("request");
-        let config = HandlerConfig::default().with_max_request_body_size(8);
-
-        let ingested =
-            block_on(ingest(request, config, None::<std::future::Ready<()>>))
-                .expect("policy is Ok");
+    fn a_downcastable_ingest_error_keeps_its_wasi_code() {
+        let error: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(::wasip3::http::types::ErrorCode::HttpProtocolError);
 
         assert!(matches!(
-            ingested,
-            Ingested::Rejected {
-                policy: RequestPolicyError::BodyTooLarge { limit: 8 },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn conflicting_content_length_is_rejected() {
-        let request = Request::builder()
-            .header(CONTENT_LENGTH, "1")
-            .header(CONTENT_LENGTH, "2")
-            .body(Full::new(Bytes::new()))
-            .expect("request");
-
-        let ingested = block_on(ingest(
-            request,
-            HandlerConfig::default(),
-            None::<std::future::Ready<()>>,
-        ))
-        .expect("policy is Ok");
-
-        assert!(matches!(
-            ingested,
-            Ingested::Rejected {
-                policy: RequestPolicyError::ConflictingContentLength,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn limited_overflow_without_content_length_is_rejected() {
-        let request = Request::new(Full::new(Bytes::from_static(b"123456789")));
-        let config = HandlerConfig::default().with_max_request_body_size(8);
-
-        let ingested =
-            block_on(ingest(request, config, None::<std::future::Ready<()>>))
-                .expect("policy is Ok");
-
-        assert!(matches!(
-            ingested,
-            Ingested::Rejected {
-                policy: RequestPolicyError::BodyTooLarge { limit: 8 },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn timeout_wins_when_the_body_is_still_pending() {
-        let request = Request::new(PendingBody);
-        let config = HandlerConfig::default().with_request_body_timeout_ns(1);
-
-        let ingested =
-            block_on(ingest(request, config, Some(std::future::ready(()))))
-                .expect("policy is Ok");
-
-        assert!(matches!(
-            ingested,
-            Ingested::Rejected {
-                policy: RequestPolicyError::BodyReadTimeout { nanoseconds: 1 },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn collect_wins_when_the_body_and_expiry_are_both_ready() {
-        let request = Request::new(Full::new(Bytes::from_static(b"ok")));
-        let config = HandlerConfig::default().with_request_body_timeout_ns(1);
-
-        let ingested =
-            block_on(ingest(request, config, Some(std::future::ready(()))))
-                .expect("body ready");
-
-        assert!(matches!(
-            ingested,
-            Ingested::Collected { ref body, .. } if body.as_ref() == b"ok"
-        ));
-    }
-
-    #[test]
-    fn collect_wins_when_the_expiry_is_still_pending() {
-        let request = Request::new(Full::new(Bytes::from_static(b"ok")));
-        let config = HandlerConfig::default().with_request_body_timeout_ns(1);
-
-        let ingested =
-            block_on(ingest(request, config, Some(std::future::pending())))
-                .expect("body ready");
-
-        assert!(matches!(
-            ingested,
-            Ingested::Collected { ref body, .. } if body.as_ref() == b"ok"
-        ));
-    }
-
-    #[test]
-    fn a_downcastable_collect_error_keeps_its_wasi_code() {
-        let request = Request::new(FailBody(Some(
-            ::wasip3::http::types::ErrorCode::HttpProtocolError,
-        )));
-        let err = block_on(ingest(
-            request,
-            HandlerConfig::default(),
-            None::<std::future::Ready<()>>,
-        ))
-        .expect_err("transport is Err");
-
-        assert!(matches!(
-            err,
+            wasi_ingest_error(error),
             HandlerError::Wasi(
                 ::wasip3::http::types::ErrorCode::HttpProtocolError
             )
         ));
+    }
+
+    #[test]
+    fn a_foreign_ingest_error_becomes_internal_error() {
+        let error: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(std::io::Error::other("not a wasi error"));
+
         assert!(matches!(
+            wasi_ingest_error(error),
             HandlerError::Wasi(
-                ::wasip3::http::types::ErrorCode::HttpProtocolError
+                ::wasip3::http::types::ErrorCode::InternalError(None)
             )
-            .into_error_code(),
-            ::wasip3::http::types::ErrorCode::HttpProtocolError
         ));
     }
 
@@ -535,7 +322,7 @@ mod tests {
             },
             HandlerConfig::default(),
             #[cfg(feature = "tracing")]
-            std::time::Instant::now(),
+            crate::instant::Instant::now(),
         );
 
         let (status, class) = match &handler.core.selection {

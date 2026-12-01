@@ -20,6 +20,7 @@ There is no 0.5.0-alpha.3 release of this crate.
 | `server_fn` | 0.8.13 | Lock holds `server_fn_macro_default` 0.8.6 (`syn` 3). 0.8.5 is `syn` 2 and does not parse |
 | `wasm-bindgen` | 0.2.129 | Counter pin and root lock (`wasm-bindgen-futures` 0.4.79, `js-sys` / `web-sys` 0.3.106) |
 | Guest `wasip2` | 1.0.3+wasi-0.2.9 | `tests/test-app` pin, so the component exports `wasi:http/incoming-handler@0.2.9`. An unpinned update floated the world to 0.2.12 |
+| `worker` | 0.9 | `workers` feature. Generated glue imports `cloudflare:workers` `tracing`, which needs a current workerd; `wrangler` 4.170.0 is verified |
 
 `production-counter/store` does not use `wasip3` and keeps `rust-version` 1.93.0.
 
@@ -156,6 +157,25 @@ header; the nonce attributes were not what blocked the chunk.
 
 The temporary 0.2.114 pin and its Leptos template context are recorded in
 [leptos-spin #63](https://github.com/spinframework/leptos-spin/pull/63).
+
+## Cloudflare Workers
+
+The `workers` feature compiles the handler core against `workers-rs` 0.9 for
+`wasm32-unknown-unknown`. Verified on 2026-12-01 with `wrangler` 4.170.0
+(miniflare local dev): streaming SSR resolves out-of-order Suspense resources,
+server functions round-trip through a KV binding, and Workers Static Assets
+serve `target/site` without invoking the worker. The `tracing` feature is
+inert in the workers adapter: `workers-rs` does not expose wall-clock time
+without a `Date` constructor per span, so the adapter emits no spans.
+
+workerd implements neither the component model nor WASI Preview 2/3, so the
+Workers artifact is a separate build from the same application source, not the
+Spin component. `getrandom` requires the `wasm_js` backend on this target;
+the crate enables the `wasm_js` feature on both getrandom generations whenever
+`workers` is enabled; applications only add the graph-wide rustflags cfg
+`--cfg getrandom_backend="wasm_js"` in `.cargo/config.toml` (see
+`examples/cf-counter`). SSR in practice needs the paid Workers plan: server
+rendering routinely exceeds the free plan's 10ms CPU budget.
 
 ## Runtime claims
 

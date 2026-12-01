@@ -13,6 +13,8 @@
 mod builder;
 mod core;
 mod http_util;
+#[cfg(any(feature = "wasip3", feature = "workers"))]
+mod ingest;
 mod policy;
 mod render;
 mod routes;
@@ -25,6 +27,8 @@ mod trace;
 pub mod wasip2;
 #[cfg(feature = "wasip3")]
 pub mod wasip3;
+#[cfg(feature = "workers")]
+pub mod workers;
 
 // Reached from `crate::request::p2`, which is the only consumer outside
 // this module tree; Preview 3 calls it directly from `handler::wasip3`.

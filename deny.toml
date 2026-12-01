@@ -4,13 +4,21 @@ targets = ["wasm32-wasip2"]
 
 [advisories]
 yanked = "deny"
-# Temporary, non-vulnerability exceptions inherited transitively. Each is an
+# Temporary exceptions inherited transitively. Except where noted, each is an
 # unmaintained-crate warning with no fixed release, not a vulnerability.
 # Review and remove when the upstream dependency drops them.
 ignore = [
     "RUSTSEC-2024-0436", # paste, unmaintained (via Leptos 0.8)
     "RUSTSEC-2026-0173", # proc-macro-error2, unmaintained (via Leptos 0.8)
     "RUSTSEC-2026-0249", # smartstring, unmaintained (via routefinder)
+    "RUSTSEC-2026-0543", # chrono, unmaintained; non-optional in worker 0.9, no fixed release
+    # A vulnerability, unlike the entries above, ignored as a temporary
+    # exception: exploitation requires Url::origin() on attacker-controlled
+    # input, which nothing in the SSR/server-function routing path calls.
+    # The real fix is url >= 2.5.9, but its tree requires rustc newer than
+    # the workspace rust-version 1.94.0; remove this entry together with the
+    # rust-version bump, tracked as a separate decision.
+    "RUSTSEC-2026-0592",
 ]
 
 [licenses]

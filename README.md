@@ -38,6 +38,7 @@ the Rust compilation target.
 |---|---:|---|
 | `wasip2` | Yes | Preview 2 incoming handler and cooperative pollable executor |
 | `wasip3` | No | Preview 3 async HTTP adapter and host task spawner |
+| `workers` | No | Cloudflare Workers adapter (requires `--target wasm32-unknown-unknown`) |
 | `islands-router` | No | Request-aware Leptos islands-router SSR |
 | `tracing` | No | Structured request spans without installing a subscriber |
 
@@ -83,6 +84,9 @@ use leptos_wasi::wasip2::prelude::{
 
 // Preview 3
 use leptos_wasi::wasip3::prelude::{Handler, init_wasip3_spawner};
+
+// Cloudflare Workers
+use leptos_wasi::workers::prelude::{Handler, init_workers_spawner};
 ```
 
 Every typed server function uses the single canonical registration API:
@@ -287,6 +291,57 @@ wasi::http::proxy::export!(LeptosServer with_types_in wasi);
 the same mode reuse it; a conflicting mode or another installed task spawner
 returns a persistent error. Map initialization and stalled-executor failures to
 the component's host error policy.
+
+### Cloudflare Workers entrypoint
+
+The `workers` feature adapts the same handler core to Cloudflare Workers via
+`workers-rs`. The app is compiled to `wasm32-unknown-unknown` (not a WASI
+target) and bundled with `worker-build`; workerd does not implement the
+component model, so this target is a separate artifact from the Spin/SpinKube
+component, built from the same application code.
+
+```toml
+[dependencies]
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.4.2", default-features = false, features = ["workers"] }
+```
+
+```rust
+use leptos_wasi::workers::prelude::{Handler, init_workers_spawner};
+
+#[worker::event(fetch)]
+async fn fetch(
+    req: worker::HttpRequest,
+    env: worker::Env,
+    _ctx: worker::Context,
+) -> worker::Result<http::Response<leptos_wasi::response::Body>> {
+    console_error_panic_hook::set_once();
+    init_workers_spawner().map_err(worker_error)?;
+
+    let conf = get_configuration(None).map_err(worker_error)?;
+    let leptos_options = conf.leptos_options;
+
+    let handler = Handler::build(req).await.map_err(worker_error)?;
+    let handler = handler
+        .with_server_fn::<GetCount>()
+        .generate_routes(App)
+        .map_err(worker_error)?;
+
+    // `Env` is `Send + Sync` (the isolate is single-threaded), so server
+    // functions can recover it with `use_context` for KV/D1/R2 access.
+    Ok(handler
+        .handle_with_context(move || shell(leptos_options.clone()), move || {
+            provide_context(env.clone());
+        })
+        .await)
+}
+```
+
+The same request policy, streaming SSR, and server-function registration apply.
+Serve static files through Workers Static Assets (`[assets]` in
+`wrangler.toml` pointing at `target/site`) instead of a fileserver component:
+assets are then answered by the platform without invoking the worker. A
+complete working example lives in `examples/cf-counter`, including the
+`wrangler.toml` build wiring.
 
 ## Request policy
 

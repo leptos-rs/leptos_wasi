@@ -5,11 +5,15 @@
 //! bindings, `wasip3` for async Preview 3 bindings, or both when a consumer
 //! needs to compile both adapters.
 
-#[cfg(not(any(feature = "wasip2", feature = "wasip3")))]
-compile_error!("enable at least one of the `wasip2` or `wasip3` features");
+#[cfg(not(any(feature = "wasip2", feature = "wasip3", feature = "workers")))]
+compile_error!(
+    "enable at least one of the `wasip2`, `wasip3` or `workers` features"
+);
 
 mod executor;
 mod handler;
+#[cfg(feature = "tracing")]
+mod instant;
 mod integration;
 mod request;
 pub mod response;
@@ -152,6 +156,21 @@ pub mod wasip3 {
         pub use super::{Handler, HandlerError, init_wasip3_spawner};
         pub use crate::prelude::*;
         pub use ::wasip3::http::types::Request as IncomingRequest;
+    }
+}
+
+/// Cloudflare Workers integration.
+#[cfg(feature = "workers")]
+pub mod workers {
+    pub use crate::{
+        executor::{WorkersExecutor, init_workers_spawner},
+        handler::workers::{Handler, HandlerError},
+    };
+
+    /// Commonly used Cloudflare Workers integration types.
+    pub mod prelude {
+        pub use super::{Handler, HandlerError, init_workers_spawner};
+        pub use crate::prelude::*;
     }
 }
 
