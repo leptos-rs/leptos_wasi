@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.3] - 2026-12-02
+
+### Added
+
+- `examples/azure-counter`: the `serve` adapter on Azure Container Apps,
+  with the counter persisted in Azure Table Storage. Tables have no atomic
+  increment verb, so the example runs ETag optimistic concurrency with
+  retry; with no maintained first-party Tables crate, it implements the
+  five required REST operations directly, SharedKey signing included, and
+  validates against azurite locally. The Dockerfile is the whole Container
+  Apps artifact.
+
 ## [Unreleased]
 
 ## [0.5.2] - 2026-12-02
