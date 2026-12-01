@@ -322,7 +322,7 @@ pub enum ResponseError {
     WasiHeaders(#[from] HeaderError),
 }
 
-#[cfg(any(feature = "wasip3", feature = "workers"))]
+#[cfg(any(feature = "wasip3", feature = "workers", feature = "aws"))]
 impl http_body::Body for Body {
     type Data = Bytes;
     type Error = throw_error::Error;

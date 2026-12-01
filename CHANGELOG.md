@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-01
+
+### Added
+
+- AWS Lambda support behind the `aws` feature, the first native-binary
+  serverless target: plain tokio under `lambda_http`, no wasm and no
+  single-threaded executor constraint. Lambda event sources buffer the
+  request body before invocation, so `aws::Handler` applies the shared
+  ingest size policy to an immediately-ready body with no streaming
+  deadline; responses are collected whole because the platform buffers
+  them, costing progressive flushing but neither markup nor hydration
+  data. The executor is any_spawner's tokio spawner, the same foundation
+  `leptos_axum` relies on in production.
+- `examples/aws-counter`: SSR inside Lambda with server functions
+  persisting the counter in DynamoDB - atomic `ADD` increments cannot
+  lose concurrent updates and return the post-update value, strongly
+  consistent reads never show a stale count, and static assets embed in
+  the deployment zip through rust-embed. Validated end to end in the
+  cargo-lambda emulator: renders, increments, and embedded assets all
+  roundtrip.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added
