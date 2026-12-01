@@ -190,18 +190,25 @@ args = [
 [tasks.doc-workers]
 env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
 command = "cargo"
-args = 
-[tasks.doc-aws]
-env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
-command = "cargo"
-args = ["doc", "--locked", "--no-deps", "--no-default-features", "--features", "aws"]
-[
+args = [
     "doc",
     "--locked",
     "--no-deps",
     "--no-default-features",
     "--features",
     "workers",
+]
+
+[tasks.doc-aws]
+env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
+command = "cargo"
+args = [
+    "doc",
+    "--locked",
+    "--no-deps",
+    "--no-default-features",
+    "--features",
+    "aws",
 ]
 
 [tasks.doc-dual]
