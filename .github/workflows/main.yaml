@@ -752,13 +752,36 @@ jobs:
             exit 1
           fi
           echo "--- SSR must render the counter markup"
-          curl -sf http://127.0.0.1:8787/ | grep -q 'class="counter"'
+          HTML=$(curl -sf http://127.0.0.1:8787/)
+          echo "$HTML" | grep -q 'class="counter"'
           echo "--- resolved count must stream into the HTML"
-          curl -sf http://127.0.0.1:8787/ | grep -q '__RESOLVED_RESOURCES'
+          echo "$HTML" | grep -q '__RESOLVED_RESOURCES'
           echo "--- increments must be distinct and sequential"
-          ONE=$(curl -sf -X POST http://127.0.0.1:8787/api/increment_count7910323629845074074 \
-            -H 'Content-Type: application/json' -d '{}')
-          TWO=$(curl -sf -X POST http://127.0.0.1:8787/api/increment_count7910323629845074074 \
-            -H 'Content-Type: application/json' -d '{}')
-          echo "increments: $ONE $TWO"
+          # The server function URL carries a hash that varies with the
+          # build, so a hardcoded path 404s on exactly the CI/toolchain
+          # combinations this lane exists to cover. The app itself
+          # advertises the live URL in the ActionForm's action attribute;
+          # testing that URL tests the real contract.
+          FN_PATH=$(echo "$HTML" | grep -oEm1 'action="/api/increment_count[0-9]*"' | grep -oEm1 '/api/[a-z_0-9]*')
+          if [ -z "$FN_PATH" ]; then
+            echo "no increment server function advertised in the SSR html"
+            exit 1
+          fi
+          increment() {
+            curl -sS -o /tmp/incr-resp.txt -w '%{http_code}' -X POST "http://127.0.0.1:8787$FN_PATH" \
+              -H 'Content-Type: application/json' -d '{}'
+          }
+          CODE=$(increment)
+          if [ "$CODE" != "200" ]; then
+            echo "first increment POST answered HTTP $CODE: $(cat /tmp/incr-resp.txt)"
+            exit 1
+          fi
+          ONE=$(cat /tmp/incr-resp.txt)
+          CODE=$(increment)
+          if [ "$CODE" != "200" ]; then
+            echo "second increment POST answered HTTP $CODE: $(cat /tmp/incr-resp.txt)"
+            exit 1
+          fi
+          TWO=$(cat /tmp/incr-resp.txt)
+          echo "increments: $ONE $TWO via $FN_PATH"
           test "$((ONE + 1))" = "$TWO"
