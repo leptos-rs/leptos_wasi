@@ -39,6 +39,7 @@ the Rust compilation target.
 | `wasip2` | Yes | Preview 2 incoming handler and cooperative pollable executor |
 | `wasip3` | No | Preview 3 async HTTP adapter and host task spawner |
 | `workers` | No | Cloudflare Workers adapter (requires `--target wasm32-unknown-unknown`) |
+| `aws` | No | AWS Lambda adapter (native binary on tokio, no wasm target) |
 | `islands-router` | No | Request-aware Leptos islands-router SSR |
 | `tracing` | No | Structured request spans without installing a subscriber |
 
@@ -46,21 +47,21 @@ Preview 2:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.0" }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1" }
 ```
 
 Preview 3:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.0", default-features = false, features = ["wasip3"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["wasip3"] }
 ```
 
 Both adapters in one build:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.0", features = ["wasip3", "islands-router"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", features = ["wasip3", "islands-router"] }
 ```
 
 The features are additive. Enabling `wasip3` does not disable or replace the
@@ -302,7 +303,7 @@ component, built from the same application code.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.0", default-features = false, features = ["workers"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["workers"] }
 ```
 
 ```rust
@@ -342,6 +343,53 @@ Serve static files through Workers Static Assets (`[assets]` in
 assets are then answered by the platform without invoking the worker. A
 complete working example lives in `examples/cf-counter`, including the
 `wrangler.toml` build wiring.
+
+
+### AWS Lambda entrypoint
+
+The `aws` feature adapts the handler core to AWS Lambda through `lambda_http`.
+Unlike every other target this is a native binary: plain tokio, no wasm, no
+single-threaded executor constraint. Event sources - function URLs, API
+Gateway, ALBs - buffer request bodies before invocation, so there is no
+streaming ingest deadline; responses are likewise collected whole because the
+platform serializes one response object per invocation.
+
+```toml
+[dependencies]
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.1", default-features = false, features = ["aws"] }
+```
+
+```rust
+use leptos_wasi::aws::prelude::{Handler, init_aws_spawner};
+
+#[tokio::main]
+async fn main() -> Result<(), lambda_http::Error> {
+    lambda_http::run(lambda_http::service_fn(handle)).await
+}
+
+async fn handle(
+    request: lambda_http::Request,
+) -> Result<http::Response<lambda_http::Body>, lambda_http::Error> {
+    init_aws_spawner()?;
+    let conf = get_configuration(None)?;
+    let leptos_options = conf.leptos_options;
+
+    let handler = Handler::build(request).await?;
+    let handler = handler
+        .with_server_fn::<GetCount>()
+        .generate_routes(App)?;
+
+    handler
+        .handle_with_context(move || shell(leptos_options.clone()), || {})
+        .await
+        .map_err(Into::into)
+}
+```
+
+Server functions run inside the same invocation and reach DynamoDB, S3, or
+any other AWS service through the regular SDKs - see `examples/aws-counter`
+for the complete shape, including why static assets embed in the binary and
+why the static handler is scoped to `/pkg`.
 
 ## Request policy
 
