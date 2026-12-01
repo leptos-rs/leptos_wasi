@@ -9,7 +9,6 @@
 #[cfg(feature = "ssr")]
 use leptos::config::get_configuration;
 #[cfg(feature = "ssr")]
-#[cfg(feature = "ssr")]
 use leptos_wasi::aws::prelude::{Handler, init_aws_spawner};
 
 #[cfg(feature = "ssr")]
@@ -22,8 +21,10 @@ struct Assets;
 
 #[cfg(feature = "ssr")]
 fn serve_embedded(path: String) -> Option<leptos_wasi::response::Body> {
-    // The callback receives the request path with the registered prefix
-    // already stripped. Embedded paths mirror target/site layout.
+    // The callback receives the request path with the `/pkg` prefix already
+    // stripped. Everything leptos emits - hydration bundle, compiled css,
+    // verbatim assets from `public/pkg` - lives under that prefix, so the
+    // lookup mirrors target/site/pkg directly.
     let file = Assets::get(&format!("pkg/{path}"))?;
     Some(leptos_wasi::response::Body::Sync(
         file.data.to_vec().into(),
@@ -40,6 +41,8 @@ async fn handle(
     let leptos_options = conf.leptos_options;
 
     let handler = Handler::build(request).await.map_err(lambda_error)?;
+    // The static handler is scoped to `/pkg`: a catch-all at the root would
+    // shadow the SSR router, which only sees requests no handler claimed.
     let handler = handler
         .static_files_handler("/pkg", serve_embedded)
         .map_err(lambda_error)?

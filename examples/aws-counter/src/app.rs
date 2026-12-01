@@ -11,7 +11,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <link rel="stylesheet" href="/style.css" />
+                <link rel="stylesheet" href="/pkg/style.css" />
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() root="" />
                 <MetaTags />
@@ -81,7 +81,7 @@ async fn counter_table() -> (&'static aws_sdk_dynamodb::Client, String) {
         tokio::sync::OnceCell::const_new();
     let client = CLIENT
         .get_or_init(|| async {
-            let config = aws_config::load_from_env().await;
+            let config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
             aws_sdk_dynamodb::Client::new(&config)
         })
         .await;
