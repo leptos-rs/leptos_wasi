@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.5] - 2026-12-02
+
+### Added
+
+- `examples/vercel-counter`: the `edge` adapter on Vercel Edge. Same wasm
+  module shape as the Netlify example - the adapter is unchanged because
+  both runtimes speak the standard Fetch API, which is the WinterCG
+  thesis. Validated inside the `edge-runtime` npm package, the same V8
+  isolate implementation Vercel ships: SSR with correct hydration
+  references, sequential increments through the wasm module, streaming
+  SSR. Instantiation is synchronous because the runtime honors listeners
+  registered during evaluation.
+
 ## [0.5.4] - 2026-12-02
 
 ### Added

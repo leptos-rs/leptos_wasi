@@ -49,21 +49,21 @@ Preview 2:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4" }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5" }
 ```
 
 Preview 3:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["wasip3"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5", default-features = false, features = ["wasip3"] }
 ```
 
 Both adapters in one build:
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", features = ["wasip3", "islands-router"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5", features = ["wasip3", "islands-router"] }
 ```
 
 The features are additive. Enabling `wasip3` does not disable or replace the
@@ -305,7 +305,7 @@ component, built from the same application code.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["workers"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5", default-features = false, features = ["workers"] }
 ```
 
 ```rust
@@ -358,7 +358,7 @@ platform serializes one response object per invocation.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["aws"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5", default-features = false, features = ["aws"] }
 ```
 
 ```rust
@@ -402,7 +402,7 @@ install, listener, per-connection hyper serving, and SIGTERM-aware shutdown.
 
 ```toml
 [dependencies]
-leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.4", default-features = false, features = ["serve"] }
+leptos_wasi = { package = "leptos-wasi-runtime", version = "0.5.5", default-features = false, features = ["serve"] }
 ```
 
 ```rust

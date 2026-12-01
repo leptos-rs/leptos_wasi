@@ -1,0 +1,6 @@
+{
+  "$comment": "Static assets in target/site serve from the CDN before the edge function is consulted; the rewrite excludes them from the function path.",
+  "rewrites": [
+    { "source": "/((?!pkg/).*)", "destination": "/api/edge" }
+  ]
+}
