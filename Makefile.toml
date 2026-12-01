@@ -75,6 +75,21 @@ args = [
     "warnings",
 ]
 
+# The aws adapter is native: one host lane covers it, no wasm variant needed.
+[tasks.clippy-aws]
+command = "cargo"
+args = [
+    "clippy",
+    "--locked",
+    "--all-targets",
+    "--no-default-features",
+    "--features",
+    "aws",
+    "--",
+    "-D",
+    "warnings",
+]
+
 [tasks.clippy-dual]
 command = "cargo"
 args = [
@@ -123,6 +138,16 @@ args = [
     "workers",
 ]
 
+[tasks.test-aws]
+command = "cargo"
+args = [
+    "test",
+    "--locked",
+    "--no-default-features",
+    "--features",
+    "aws",
+]
+
 [tasks.test-dual]
 command = "cargo"
 args = [
@@ -165,7 +190,12 @@ args = [
 [tasks.doc-workers]
 env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
 command = "cargo"
-args = [
+args = 
+[tasks.doc-aws]
+env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
+command = "cargo"
+args = ["doc", "--locked", "--no-deps", "--no-default-features", "--features", "aws"]
+[
     "doc",
     "--locked",
     "--no-deps",
@@ -246,6 +276,14 @@ dependencies = [
     "doc-workers",
 ]
 
+[tasks.ci-aws]
+dependencies = [
+    "fmt",
+    "clippy-aws",
+    "test-aws",
+    "doc-aws",
+]
+
 [tasks.ci]
 dependencies = [
     "ci-default",
@@ -253,6 +291,7 @@ dependencies = [
     "ci-wasip3",
     "ci-dual",
     "ci-workers",
+    "ci-aws",
     "api-fixtures",
 ]
 

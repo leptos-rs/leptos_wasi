@@ -84,13 +84,12 @@ impl Handler {
         // representation split. `Full` is immediately ready, so the shared
         // ingest applies its size policy and no deadline is needed.
         let bytes = match body {
-            ::lambda_http::Body::Empty => Bytes::new(),
             ::lambda_http::Body::Text(text) => Bytes::from(text),
             ::lambda_http::Body::Binary(bytes) => Bytes::from(bytes),
-            // `lambda_http::Body` is non-exhaustive; a future variant the
-            // platform has already buffered still converts eagerly, so
-            // treating it as empty matches how an empty unknown body
-            // behaves rather than rejecting the request.
+            // `Empty` and any future variant of the non-exhaustive enum:
+            // the platform has already buffered whatever it is, so an
+            // unknown representation behaves like an empty body rather
+            // than rejecting the request.
             _ => Bytes::new(),
         };
         let request = Request::from_parts(parts, Full::new(bytes));
