@@ -44,6 +44,37 @@ args = [
     "warnings",
 ]
 
+[tasks.clippy-workers]
+command = "cargo"
+args = [
+    "clippy",
+    "--locked",
+    "--all-targets",
+    "--no-default-features",
+    "--features",
+    "workers",
+    "--",
+    "-D",
+    "warnings",
+]
+
+# The workers adapter's real target; catches host-only type leakage that the
+# host lane cannot (worker crate types, wasm-bindgen-futures spawner).
+[tasks.clippy-workers-wasm]
+command = "cargo"
+args = [
+    "clippy",
+    "--locked",
+    "--no-default-features",
+    "--features",
+    "workers",
+    "--target",
+    "wasm32-unknown-unknown",
+    "--",
+    "-D",
+    "warnings",
+]
+
 [tasks.clippy-dual]
 command = "cargo"
 args = [
@@ -80,6 +111,16 @@ args = [
     "--no-default-features",
     "--features",
     "wasip3,islands-router",
+]
+
+[tasks.test-workers]
+command = "cargo"
+args = [
+    "test",
+    "--locked",
+    "--no-default-features",
+    "--features",
+    "workers",
 ]
 
 [tasks.test-dual]
@@ -119,6 +160,18 @@ args = [
     "--no-default-features",
     "--features",
     "wasip3,islands-router",
+]
+
+[tasks.doc-workers]
+env = { RUSTDOCFLAGS = "-Dmissing-docs -Drustdoc::broken-intra-doc-links" }
+command = "cargo"
+args = [
+    "doc",
+    "--locked",
+    "--no-deps",
+    "--no-default-features",
+    "--features",
+    "workers",
 ]
 
 [tasks.doc-dual]
@@ -184,12 +237,22 @@ args = ["--composition-tools"]
 [tasks.middleware-vnext]
 command = "./scripts/run-middleware-tests.sh"
 
+[tasks.ci-workers]
+dependencies = [
+    "fmt",
+    "clippy-workers",
+    "clippy-workers-wasm",
+    "test-workers",
+    "doc-workers",
+]
+
 [tasks.ci]
 dependencies = [
     "ci-default",
     "ci-wasip2",
     "ci-wasip3",
     "ci-dual",
+    "ci-workers",
     "api-fixtures",
 ]
 

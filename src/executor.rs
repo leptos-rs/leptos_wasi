@@ -1,8 +1,9 @@
-//! Async executors for WASI Preview 2 and Preview 3.
+//! Async executors for WASI Preview 2 and Preview 3, and Cloudflare Workers.
 //!
 //! WASI Preview 2 uses a single-threaded [`futures`] executor and bridges
 //! `wasi::io::poll::Pollable` resources into Rust futures. WASI Preview 3
-//! delegates task spawning to the host runtime.
+//! delegates task spawning to the host runtime. Cloudflare Workers delegates
+//! to the JavaScript microtask queue through `wasm_bindgen_futures`.
 
 /// Errors produced while configuring or driving a WASI executor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -67,3 +68,8 @@ pub(crate) use p2::{bench_dispatch_ready, pollable_queue_depth};
 mod p3;
 #[cfg(feature = "wasip3")]
 pub use p3::{Wasip3Executor, init_wasip3_spawner};
+
+#[cfg(feature = "workers")]
+mod workers;
+#[cfg(feature = "workers")]
+pub use workers::{WorkersExecutor, init_workers_spawner};

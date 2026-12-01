@@ -7,10 +7,10 @@
 //! The fields are `pub(super)`, which is exactly the access sibling modules
 //! had when all of this lived in one file.
 
+#[cfg(feature = "tracing")]
+use crate::instant::Instant;
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(feature = "tracing")]
-use std::time::Instant;
 
 use bytes::Bytes;
 use http::{
@@ -38,6 +38,7 @@ use super::server_fns::{
 };
 #[cfg(feature = "tracing")]
 use super::trace::RequestTrace;
+#[cfg(any(feature = "tracing", feature = "wasip2", feature = "wasip3"))]
 use super::trace::TraceHandle;
 use crate::{
     __private::ServerWithBody,
@@ -148,12 +149,17 @@ impl HandlerCore {
     }
 
     // Mirrors the signature of the `tracing` arm above, which does read
-    // `self`; the two must stay interchangeable at the call sites.
+    // `self`; the two must stay interchangeable at the call sites. The
+    // workers adapter performs no tracing instrumentation, so the stand-in
+    // is only compiled where a transport uses it.
     #[expect(
         clippy::unused_self,
         reason = "signature must match the tracing arm"
     )]
-    #[cfg(not(feature = "tracing"))]
+    #[cfg(all(
+        not(feature = "tracing"),
+        any(feature = "wasip2", feature = "wasip3")
+    ))]
     pub(super) fn request_trace(&self, _: &'static str) -> TraceHandle {
         TraceHandle
     }

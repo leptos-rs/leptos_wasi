@@ -1,0 +1,59 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #1a2332;
+  color: #e5e9f0;
+}
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card {
+  background: #263343;
+  border: 1px solid #3a4a5c;
+  border-radius: 0.75rem;
+  padding: 2.5rem;
+  text-align: center;
+  max-width: 24rem;
+}
+
+.card h1 {
+  margin: 0 0 0.5rem;
+}
+
+.tagline {
+  color: #8b9cb8;
+  font-size: 0.875rem;
+}
+
+.counter .value {
+  font-size: 3rem;
+  font-weight: 700;
+  margin: 1.5rem 0;
+  color: #00d4aa;
+}
+
+.counter button {
+  background: #00d4aa;
+  color: #1a2332;
+  border: none;
+  border-radius: 0.5rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  padding: 0.5rem 2rem;
+  cursor: pointer;
+}
+
+.counter button:hover {
+  filter: brightness(1.1);
+}
+
+.hint {
+  margin-top: 1.5rem;
+  color: #8b9cb8;
+  font-size: 0.75rem;
+}

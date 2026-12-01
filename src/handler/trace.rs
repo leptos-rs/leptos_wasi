@@ -8,7 +8,6 @@
 use std::{
     sync::Arc,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::Instant,
 };
 
 // Both `trace_finish` arms take a status: the real one under `tracing`, the
@@ -23,6 +22,8 @@ use leptos_router::SsrMode;
 use super::core::{HandlerCore, Selection};
 #[cfg(feature = "tracing")]
 use super::policy::RequestPolicyError;
+#[cfg(feature = "tracing")]
+use crate::instant::Instant;
 
 #[cfg(feature = "tracing")]
 #[derive(Clone)]
@@ -149,7 +150,12 @@ impl RequestTrace {
 
 #[cfg(feature = "tracing")]
 pub(super) type TraceHandle = RequestTrace;
-#[cfg(not(feature = "tracing"))]
+// The workers adapter performs no tracing instrumentation, so the stand-in
+// is only compiled where a transport uses it.
+#[cfg(all(
+    not(feature = "tracing"),
+    any(feature = "wasip2", feature = "wasip3")
+))]
 #[derive(Clone, Copy)]
 pub(super) struct TraceHandle;
 

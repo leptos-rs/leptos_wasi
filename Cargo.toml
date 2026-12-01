@@ -49,6 +49,20 @@ thiserror = "2"
 async-stream = "0.3.6"
 axum-core = "0.5.6"
 tracing = { version = "0.1.44", optional = true }
+worker = { version = "0.9", default-features = false, features = ["http"], optional = true }
+
+# `std::time::Instant` panics on wasm32-unknown-unknown. Request tracing uses
+# `web-time`'s drop-in replacement there; every other target keeps std.
+#
+# The two `getrandom` generations enable their `wasm_js` backend for the
+# `workers` feature. `rand` reaches 0.3 through `leptos` and the `worker`
+# crate reaches 0.4; feature unification then applies the backend to the
+# whole graph, so applications only need the matching rustflags cfg and do
+# not pin either version themselves.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-time = { version = "1.1", optional = true }
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
 
 [[bench]]
 name = "route_discovery"
@@ -112,8 +126,9 @@ allow_attributes_without_reason = "deny"
 default = ["wasip2"]
 wasip2 = ["dep:wasi"]
 wasip3 = ["dep:wasip3"]
+workers = ["dep:worker", "dep:getrandom", "dep:getrandom03"]
 islands-router = ["tachys/islands"]
-tracing = ["dep:tracing"]
+tracing = ["dep:tracing", "dep:web-time"]
 
 [package.metadata.docs.rs]
 all-features = true

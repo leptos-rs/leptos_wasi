@@ -1,0 +1,25 @@
+name = "cf-counter"
+main = "build/index.js"
+compatibility_date = "2026-04-22"
+
+# cargo-leptos builds the browser bundle and assets; worker-build compiles
+# the lib's ssr feature into the worker module. wrangler runs this for both
+# `wrangler dev` and `wrangler deploy`.
+[build]
+command = "cargo leptos build --release && LEPTOS_OUTPUT_NAME=cf_counter worker-build --release --features ssr"
+
+# Static assets are served by the platform without invoking the worker:
+# /pkg/... (hydration wasm, js, css) and everything under public/.
+[assets]
+directory = "./target/site"
+
+# Workers KV backing store for the counter server functions. The preview id
+# is what `wrangler dev` uses locally; create real namespaces with
+# `wrangler kv namespace create COUNTER` before deploying.
+[[kv_namespaces]]
+binding = "COUNTER"
+id = "00000000000000000000000000000000"
+preview_id = "00000000000000000000000000000000"
+
+[observability]
+enabled = true
