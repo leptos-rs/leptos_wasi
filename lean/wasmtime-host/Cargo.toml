@@ -1,0 +1,20 @@
+[package]
+name = "lean-wasmtime-host"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Custom Wasmtime host running the lean adapter's core module"
+
+[dependencies]
+anyhow = "1"
+mio = { version = "1", features = ["net", "os-poll"] }
+socket2 = { version = "0.5", features = ["all"] }
+wasmtime = { version = "=50.0.0", default-features = false, features = ["cranelift", "runtime", "cache", "parallel-compilation", "pooling-allocator", "std", "anyhow"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]
