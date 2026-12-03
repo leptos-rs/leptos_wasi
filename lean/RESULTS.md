@@ -1,0 +1,30 @@
+# Results
+
+Wasmtime 50.0.0, WASIp2, precompiled (`wasmtime compile -O opt-level=2`),
+`wasmtime serve -S cli=y -O opt-level=2 -C cache=y --max-instance-reuse-count 20000
+-S http-outgoing-body-buffer-chunks=64`. `oha` 1.17.0, 64 keep-alive
+connections, 5 s warmup, 10 s timed, server on CPUs 0-3, client on 4-7.
+Median of 3 rounds; every run is in `results.csv`.
+
+Each cell is requests/s / p50 ms / p99 ms.
+
+| Stack | `/plain` | `/json` | `/users/12345` | SSR `/` |
+|---|---:|---:|---:|---:|
+| Bare `wasi:http` guest (no Leptos) | 109,855 / 0.57 / 1.17 | 113,521 / 0.56 / 1.10 | 107,014 / 0.58 / 1.24 | - |
+| `leptos-wasi-lean` | 102,406 / 0.61 / 1.29 | 100,836 / 0.62 / 1.29 | 109,804 / 0.57 / 1.19 | 63,446 / 0.99 / 2.04 |
+| `leptos_wasi` (main crate) | 63,012 / 0.99 / 2.09 | 62,722 / 0.99 / 2.12 | 70,098 / 0.90 / 1.89 | 43,322 / 1.46 / 2.99 |
+
+`/plain` and `/json` are real `#[server]` functions in both Leptos rows; the
+bare guest returns constant bytes. Peak RSS: bare 25 MiB, lean 30-31 MiB,
+main crate 31-34 MiB.
+
+## Host calls per warm request
+
+Counted with `WASMTIME_LOG=trace` (`count-host-calls.sh`); resource drops are
+not traced.
+
+| Stack | `/plain` | `/json` | `/users/12345` | SSR `/` |
+|---|---:|---:|---:|---:|
+| Bare `wasi:http` guest | 9 | 9 | 9 | - |
+| `leptos-wasi-lean` | 9 | 9 | 9 | 9 |
+| `leptos_wasi` (main crate) | 15 | 15 | 13 | 15 |
