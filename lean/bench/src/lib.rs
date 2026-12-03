@@ -76,7 +76,7 @@ fn shell() -> impl IntoView {
         <!DOCTYPE html>
         <html lang="en">
             <head><meta charset="utf-8" /><title>"Leptos HTTP parity"</title></head>
-            <body><App /></body>
+            <body>{if option_env!("NO_ROUTER").is_some() { leptos::either::Either::Left(view!{<Home />}) } else { leptos::either::Either::Right(view!{<App />}) }}</body>
         </html>
     }
 }

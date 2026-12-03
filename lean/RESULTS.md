@@ -46,3 +46,21 @@ Leptos rendering and routing is about 23% of guest samples.
   for uncached `/` in the same run (`results-round2-cached-ssr.csv`), and
   108,105 for the bare guest's `/plain` in the run before it. Still 9 host
   calls.
+
+## Round 3: where uncached SSR time goes
+
+Same setup, `/` at 64 connections.
+
+| Variant of `/` | req/s | Runs |
+|---|---:|---:|
+| `<Router>` + one `<Route>`, in-order stream (default) | 63,112 | median of 3 |
+| Same, rendered with synchronous `to_html()` | 64,502 | median of 3 |
+| Same page without `<Router>` (`NO_ROUTER=1` build of the bench guest) | 97,856 | mean of 2 |
+| `cache_ssr` (no render) | 109,661 | median of 3 |
+
+`leptos_router` accounts for roughly 21 of the 25 microseconds of CPU that
+uncached SSR adds per request. Guest-profile split of one routed SSR
+request: 44% rendering through `NestedRoutesView` (async route building,
+memos), 29% building the view (12% is `url::Url::parse` of the request URL
+against a constant base, redone every request), 18% dropping the reactive
+owner. All of it is inside `leptos_router` 0.8.17, not the adapter.
