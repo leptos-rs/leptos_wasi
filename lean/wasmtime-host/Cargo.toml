@@ -7,9 +7,11 @@ description = "Custom Wasmtime host running the lean adapter's core module"
 
 [dependencies]
 anyhow = "1"
-mio = { version = "1", features = ["net", "os-poll"] }
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 socket2 = { version = "0.5", features = ["all"] }
-wasmtime = { version = "=50.0.0", default-features = false, features = ["cranelift", "runtime", "cache", "parallel-compilation", "pooling-allocator", "std", "anyhow"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+wasmtime = { version = "=50.0.0", default-features = false, features = ["anyhow", "async", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
 
 [profile.release]
 opt-level = 3

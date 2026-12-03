@@ -1,382 +1,130 @@
 //! Custom Wasmtime host for the lean adapter's core module.
 //!
-//! Same design as `../wasm2c/host.c`: a per-thread HTTP/1.1 event loop that
-//! calls the guest's `wasi:http/incoming-handler#handle` export directly and
-//! implements only the `wasi:http` imports the buffered request path uses.
-//! The difference is that the guest runs inside Wasmtime, so it keeps the
-//! sandbox (bounds-checked memory, traps instead of crashes).
+//! Each worker thread runs a single-threaded tokio runtime with its own
+//! `SO_REUSEPORT` listener and its own pool of guest instances. A request
+//! borrows an idle instance (or creates one), calls the guest's
+//! `wasi:http/incoming-handler#handle` export directly and returns the
+//! instance to the pool. A request that waits on host I/O suspends only
+//! its own instance; other requests on the thread keep running.
 
-use std::io::{ErrorKind, Read, Write};
+mod imports;
+
+use std::cell::RefCell;
 use std::net::SocketAddr;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use mio::net::{TcpListener, TcpStream};
-use mio::{Events, Interest, Poll, Token};
+use imports::{Host, INCOMING_REQUEST, RESPONSE_OUTPARAM, write_chunk};
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::sync::Semaphore;
 use wasmtime::{
-    Caller, Config, Engine, InstanceAllocationStrategy, Linker, Memory, Module,
-    OptLevel, PoolingAllocationConfig, Store, TypedFunc,
+    Config, Engine, InstanceAllocationStrategy, InstancePre, Linker, Module,
+    OptLevel, PoolingAllocationConfig, Store, StoreLimitsBuilder, TypedFunc,
 };
 
-const HTTP: &str = "wasi:http/types@0.2.12";
-const STREAMS: &str = "wasi:io/streams@0.2.12";
-const STREAMS_0: &str = "wasi:io/streams@0.2.0";
 const HANDLE: &str = "wasi:http/incoming-handler@0.2.12#handle";
+const EPOCH_TICK: Duration = Duration::from_millis(10);
+const MAX_HEAD: usize = 64 * 1024;
 
-#[derive(Default)]
-struct Host {
-    memory: Option<Memory>,
-    realloc: Option<TypedFunc<(u32, u32, u32, u32), u32>>,
-    method: Vec<u8>,
-    target: Vec<u8>,
-    headers: Vec<u8>,
-    body: Vec<u8>,
-    body_read: bool,
-    status: u16,
-    response_headers: Vec<u8>,
-    response_body: Vec<u8>,
+#[derive(Clone)]
+struct Options {
+    addr: SocketAddr,
+    threads: usize,
+    instances_per_thread: usize,
+    max_reuse: u64,
+    max_memory: usize,
+    max_body: usize,
+    timeout: Duration,
+    pooling: bool,
+    epoch: bool,
+    static_mode: bool,
+    module: Option<String>,
 }
 
-type Cx<'a> = Caller<'a, Host>;
-
-fn memory<'a>(cx: &'a mut Cx<'_>) -> &'a mut [u8] {
-    let memory = cx.data().memory.expect("memory export");
-    memory.data_mut(cx)
-}
-
-fn w8(cx: &mut Cx<'_>, at: u32, value: u8) {
-    memory(cx)[at as usize] = value;
-}
-
-fn w32(cx: &mut Cx<'_>, at: u32, value: u32) {
-    memory(cx)[at as usize..at as usize + 4]
-        .copy_from_slice(&value.to_le_bytes());
-}
-
-fn w64(cx: &mut Cx<'_>, at: u32, value: u64) {
-    memory(cx)[at as usize..at as usize + 8]
-        .copy_from_slice(&value.to_le_bytes());
-}
-
-fn r32(cx: &mut Cx<'_>, at: u32) -> u32 {
-    let bytes = &memory(cx)[at as usize..at as usize + 4];
-    u32::from_le_bytes(bytes.try_into().expect("4 bytes"))
-}
-
-fn alloc(cx: &mut Cx<'_>, align: u32, len: u32) -> wasmtime::Result<u32> {
-    if len == 0 {
-        return Ok(align);
-    }
-    let realloc = cx.data().realloc.clone().expect("cabi_realloc export");
-    realloc.call(cx, (0, 0, align, len))
-}
-
-fn put(cx: &mut Cx<'_>, bytes: &[u8]) -> wasmtime::Result<u32> {
-    let at = alloc(cx, 1, bytes.len() as u32)?;
-    memory(cx)[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
-    Ok(at)
-}
-
-/// Writes `result<T, E>` = ok(handle) at `ret`.
-fn ok_handle(cx: &mut Cx<'_>, ret: u32, handle: u32) {
-    w8(cx, ret, 0);
-    w32(cx, ret + 4, handle);
-}
-
-fn link(linker: &mut Linker<Host>) -> Result<()> {
-    linker.func_wrap(
-        HTTP,
-        "[method]incoming-request.path-with-query",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| -> wasmtime::Result<()> {
-            let target = std::mem::take(&mut cx.data_mut().target);
-            let at = put(&mut cx, &target);
-            let len = target.len() as u32;
-            cx.data_mut().target = target;
-            w8(&mut cx, ret, 1);
-            w32(&mut cx, ret + 4, at?);
-            w32(&mut cx, ret + 8, len);
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]incoming-request.method",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| -> wasmtime::Result<()> {
-            const NAMES: [&[u8]; 9] = [
-                b"GET", b"HEAD", b"POST", b"PUT", b"DELETE", b"CONNECT",
-                b"OPTIONS", b"TRACE", b"PATCH",
-            ];
-            let method = std::mem::take(&mut cx.data_mut().method);
-            let known =
-                NAMES.iter().position(|name| *name == method.as_slice());
-            let result = match known {
-                Some(index) => {
-                    w8(&mut cx, ret, index as u8);
-                    Ok(())
+impl Options {
+    fn parse() -> Result<Self> {
+        let mut options = Self {
+            addr: "127.0.0.1:8080".parse()?,
+            threads: 4,
+            instances_per_thread: 64,
+            max_reuse: 20_000,
+            max_memory: 256 << 20,
+            max_body: 16 << 20,
+            timeout: Duration::from_secs(30),
+            pooling: true,
+            epoch: true,
+            static_mode: false,
+            module: None,
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            let mut value =
+                || args.next().with_context(|| format!("{arg} needs a value"));
+            match arg.as_str() {
+                "--addr" => options.addr = value()?.parse()?,
+                "--threads" => options.threads = value()?.parse()?,
+                "--instances-per-thread" => {
+                    options.instances_per_thread = value()?.parse()?
                 }
-                None => put(&mut cx, &method).map(|at| {
-                    w8(&mut cx, ret, 9);
-                    w32(&mut cx, ret + 4, at);
-                    w32(&mut cx, ret + 8, method.len() as u32);
-                }),
-            };
-            cx.data_mut().method = method;
-            result
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]incoming-request.headers",
-        |_: Cx<'_>, _this: u32| -> u32 { 2 },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]fields.entries",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| -> wasmtime::Result<()> {
-            let headers = std::mem::take(&mut cx.data_mut().headers);
-            let lines: Vec<(&[u8], &[u8])> = headers
-                .split(|byte| *byte == b'\n')
-                .filter_map(|line| {
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    let colon = line.iter().position(|byte| *byte == b':')?;
-                    let value = &line[colon + 1..];
-                    let start = value
-                        .iter()
-                        .position(|byte| *byte != b' ')
-                        .unwrap_or(value.len());
-                    Some((&line[..colon], &value[start..]))
-                })
-                .collect();
-            let result = (|| -> wasmtime::Result<()> {
-                let list = alloc(&mut cx, 4, lines.len() as u32 * 16)?;
-                for (index, (name, value)) in lines.iter().enumerate() {
-                    let lower = name.to_ascii_lowercase();
-                    let name_at = put(&mut cx, &lower)?;
-                    let value_at = put(&mut cx, value)?;
-                    let entry = list + index as u32 * 16;
-                    w32(&mut cx, entry, name_at);
-                    w32(&mut cx, entry + 4, name.len() as u32);
-                    w32(&mut cx, entry + 8, value_at);
-                    w32(&mut cx, entry + 12, value.len() as u32);
+                "--max-instance-reuse-count" => {
+                    options.max_reuse = value()?.parse()?
                 }
-                w32(&mut cx, ret, list);
-                w32(&mut cx, ret + 4, lines.len() as u32);
-                Ok(())
-            })();
-            drop(lines);
-            cx.data_mut().headers = headers;
-            result
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]incoming-request.consume",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| ok_handle(&mut cx, ret, 3),
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]incoming-body.stream",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| ok_handle(&mut cx, ret, 4),
-    )?;
-    linker.func_wrap(
-        STREAMS,
-        "[method]input-stream.blocking-read",
-        |mut cx: Cx<'_>,
-         _this: u32,
-         _len: u64,
-         ret: u32|
-         -> wasmtime::Result<()> {
-            if cx.data().body_read || cx.data().body.is_empty() {
-                w8(&mut cx, ret, 1);
-                w8(&mut cx, ret + 4, 1); // stream-error::closed
-                return Ok(());
+                "--max-memory-mib" => {
+                    options.max_memory = value()?.parse::<usize>()? << 20
+                }
+                "--max-body-mib" => {
+                    options.max_body = value()?.parse::<usize>()? << 20
+                }
+                "--timeout-ms" => {
+                    options.timeout = Duration::from_millis(value()?.parse()?);
+                }
+                "--no-pooling" => options.pooling = false,
+                "--no-epoch" => options.epoch = false,
+                "--static" => options.static_mode = true,
+                path if options.module.is_none() && !path.starts_with("--") => {
+                    options.module = Some(path.to_owned());
+                }
+                other => bail!("unexpected argument {other}"),
             }
-            cx.data_mut().body_read = true;
-            let body = std::mem::take(&mut cx.data_mut().body);
-            let at = put(&mut cx, &body);
-            let len = body.len() as u32;
-            cx.data_mut().body = body;
-            w8(&mut cx, ret, 0);
-            w32(&mut cx, ret + 4, at?);
-            w32(&mut cx, ret + 8, len);
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[static]fields.from-list",
-        |mut cx: Cx<'_>, list: u32, len: u32, ret: u32| {
-            let mut out = std::mem::take(&mut cx.data_mut().response_headers);
-            out.clear();
-            for index in 0..len {
-                let entry = list + index * 16;
-                let (name, name_len) =
-                    (r32(&mut cx, entry), r32(&mut cx, entry + 4));
-                let (value, value_len) =
-                    (r32(&mut cx, entry + 8), r32(&mut cx, entry + 12));
-                let mem = memory(&mut cx);
-                out.extend_from_slice(
-                    &mem[name as usize..(name + name_len) as usize],
-                );
-                out.extend_from_slice(b": ");
-                out.extend_from_slice(
-                    &mem[value as usize..(value + value_len) as usize],
-                );
-                out.extend_from_slice(b"\r\n");
-            }
-            cx.data_mut().response_headers = out;
-            ok_handle(&mut cx, ret, 5);
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[constructor]outgoing-response",
-        |mut cx: Cx<'_>, _fields: u32| -> u32 {
-            cx.data_mut().status = 200;
-            6
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]outgoing-response.set-status-code",
-        |mut cx: Cx<'_>, _this: u32, code: u32| -> u32 {
-            cx.data_mut().status = code as u16;
-            0
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]outgoing-response.body",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| ok_handle(&mut cx, ret, 7),
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[method]outgoing-body.write",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| ok_handle(&mut cx, ret, 8),
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[static]response-outparam.set",
-        |_: Cx<'_>,
-         _: u32,
-         _: u32,
-         _: u32,
-         _: u32,
-         _: u64,
-         _: u32,
-         _: u32,
-         _: u32,
-         _: u32| {},
-    )?;
-    linker.func_wrap(
-        STREAMS,
-        "[method]output-stream.blocking-write-and-flush",
-        |mut cx: Cx<'_>, _this: u32, ptr: u32, len: u32, ret: u32| {
-            let memory = cx.data().memory.expect("memory export");
-            let (mem, host) = memory.data_and_store_mut(&mut cx);
-            host.response_body
-                .extend_from_slice(&mem[ptr as usize..(ptr + len) as usize]);
-            w8(&mut cx, ret, 0);
-        },
-    )?;
-    linker.func_wrap(
-        HTTP,
-        "[static]outgoing-body.finish",
-        |mut cx: Cx<'_>, _body: u32, _has: u32, _trailers: u32, ret: u32| {
-            w8(&mut cx, ret, 0)
-        },
-    )?;
-    for (module, name) in [
-        (HTTP, "[resource-drop]fields"),
-        (HTTP, "[resource-drop]incoming-body"),
-        (HTTP, "[resource-drop]incoming-request"),
-        (HTTP, "[resource-drop]outgoing-body"),
-        (HTTP, "[resource-drop]outgoing-response"),
-        (HTTP, "[resource-drop]response-outparam"),
-        (STREAMS, "[resource-drop]input-stream"),
-        (STREAMS, "[resource-drop]output-stream"),
-        (STREAMS_0, "[resource-drop]output-stream"),
-        ("wasi:io/poll@0.2.12", "[resource-drop]pollable"),
-        ("wasi:io/error@0.2.12", "[resource-drop]error"),
-    ] {
-        linker.func_wrap(module, name, |_: Cx<'_>, _handle: u32| {})?;
+        }
+        Ok(options)
     }
-    linker.func_wrap(
-        "wasi:random/insecure-seed@0.2.12",
-        "insecure-seed",
-        |mut cx: Cx<'_>, ret: u32| {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |time| time.as_nanos() as u64);
-            w64(&mut cx, ret, nanos ^ 0x9e37_79b9_7f4a_7c15);
-            w64(&mut cx, ret + 8, 0xc2b2_ae3d_27d4_eb4f);
-        },
-    )?;
-    linker.func_wrap(
-        "wasi:cli/environment@0.2.0",
-        "get-environment",
-        |mut cx: Cx<'_>, ret: u32| {
-            w32(&mut cx, ret, 4);
-            w32(&mut cx, ret + 4, 0);
-        },
-    )?;
-    let started = Instant::now();
-    linker.func_wrap(
-        "wasi:clocks/monotonic-clock@0.2.0",
-        "now",
-        move |_: Cx<'_>| -> u64 { started.elapsed().as_nanos() as u64 },
-    )?;
-    linker.func_wrap(
-        "wasi:clocks/wall-clock@0.2.0",
-        "now",
-        |mut cx: Cx<'_>, ret: u32| {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default();
-            w64(&mut cx, ret, now.as_secs());
-            w32(&mut cx, ret + 8, now.subsec_nanos());
-        },
-    )?;
-    linker.func_wrap(
-        "wasi:cli/stderr@0.2.0",
-        "get-stderr",
-        |_: Cx<'_>| -> u32 { 9 },
-    )?;
-    linker.func_wrap(
-        STREAMS_0,
-        "[method]output-stream.check-write",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| {
-            w8(&mut cx, ret, 0);
-            w64(&mut cx, ret + 8, 65536);
-        },
-    )?;
-    linker.func_wrap(
-        STREAMS_0,
-        "[method]output-stream.write",
-        |mut cx: Cx<'_>, _this: u32, ptr: u32, len: u32, ret: u32| {
-            let bytes = &memory(&mut cx)[ptr as usize..(ptr + len) as usize];
-            let _ = std::io::stderr().write_all(bytes);
-            w8(&mut cx, ret, 0);
-        },
-    )?;
-    linker.func_wrap(
-        STREAMS_0,
-        "[method]output-stream.blocking-flush",
-        |mut cx: Cx<'_>, _this: u32, ret: u32| w8(&mut cx, ret, 0),
-    )?;
-    Ok(())
 }
 
 struct Guest {
     store: Store<Host>,
     handle: TypedFunc<(u32, u32), ()>,
+    uses: u64,
 }
 
-impl Guest {
-    fn new(engine: &Engine, pre: &wasmtime::InstancePre<Host>) -> Result<Self> {
-        let mut store = Store::new(engine, Host::default());
-        let instance = pre.instantiate(&mut store)?;
+/// One worker thread's guests.
+struct Pool {
+    engine: Engine,
+    pre: Option<InstancePre<Host>>,
+    options: Options,
+    client: reqwest::Client,
+    idle: RefCell<Vec<Guest>>,
+    slots: Semaphore,
+}
+
+impl Pool {
+    async fn instantiate(&self, pre: &InstancePre<Host>) -> Result<Guest> {
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(self.options.max_memory)
+            .build();
+        let mut store =
+            Store::new(&self.engine, Host::new(limits, self.client.clone()));
+        store.limiter(|host| &mut host.limits);
+        if self.options.epoch {
+            store.epoch_deadline_trap();
+            store.set_epoch_deadline(u64::MAX / 2);
+        }
+        let instance = pre.instantiate_async(&mut store).await?;
         let memory = instance
             .get_memory(&mut store, "memory")
             .context("memory export")?;
@@ -385,13 +133,143 @@ impl Guest {
         let host = store.data_mut();
         host.memory = Some(memory);
         host.realloc = Some(realloc);
-        Ok(Self { store, handle })
+        Ok(Guest {
+            store,
+            handle,
+            uses: 0,
+        })
+    }
+
+    /// Runs one request and writes its response. Returns the writer when
+    /// the connection can be kept open.
+    async fn serve(
+        &self,
+        request: &Request<'_>,
+        mut writer: OwnedWriteHalf,
+        out: &mut Vec<u8>,
+    ) -> Option<OwnedWriteHalf> {
+        out.clear();
+        let Some(pre) = &self.pre else {
+            out.extend_from_slice(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 13\r\n\r\nHello, World!",
+            );
+            writer.write_all(out).await.ok()?;
+            return Some(writer);
+        };
+        let _slot = self.slots.acquire().await.ok()?;
+        let idle = self.idle.borrow_mut().pop();
+        let mut guest = match idle {
+            Some(guest) => guest,
+            None => match self.instantiate(pre).await {
+                Ok(guest) => guest,
+                Err(error) => {
+                    eprintln!("instantiation failed: {error:?}");
+                    return simple(writer, out, 503, "instance unavailable")
+                        .await;
+                }
+            },
+        };
+        let host = guest.store.data_mut();
+        host.method.clear();
+        host.method.extend_from_slice(request.method);
+        host.target.clear();
+        host.target.extend_from_slice(request.target);
+        host.headers.clear();
+        host.headers.extend_from_slice(request.headers);
+        host.body.clear();
+        host.body.extend_from_slice(request.body);
+        host.body_read = false;
+        host.responded = false;
+        host.status = 500;
+        host.streaming = false;
+        host.response_headers.clear();
+        host.response_body.clear();
+        host.writer = Some(writer);
+        host.target_at = None;
+        if let Err(error) = preload_target(&mut guest.store).await {
+            eprintln!("guest trapped: {error:?}");
+            let writer = guest.store.data_mut().writer.take()?;
+            return simple(writer, out, 500, "guest trapped").await;
+        }
+        let ticks = (self.options.timeout.as_millis() / EPOCH_TICK.as_millis())
+            .max(1) as u64;
+        if self.options.epoch {
+            guest.store.set_epoch_deadline(ticks);
+        }
+        let call = guest.handle.call_async(
+            &mut guest.store,
+            (INCOMING_REQUEST, RESPONSE_OUTPARAM),
+        );
+        let outcome = tokio::time::timeout(self.options.timeout, call).await;
+        if self.options.epoch {
+            guest.store.set_epoch_deadline(u64::MAX / 2);
+        }
+        let host = guest.store.data_mut();
+        let mut writer = host.writer.take()?;
+        let failure = match outcome {
+            Ok(Ok(())) if host.responded => None,
+            Ok(Ok(())) => Some((500, "guest returned no response")),
+            Ok(Err(error)) => {
+                eprintln!("guest trapped: {error:?}");
+                Some((500, "guest trapped"))
+            }
+            Err(_) => Some((504, "request timed out")),
+        };
+        if let Some((status, message)) = failure {
+            // The instance may be mid-call or corrupt: never reuse it.
+            let streaming = host.streaming;
+            drop(guest);
+            if streaming {
+                return None;
+            }
+            return simple(writer, out, status, message).await;
+        }
+        if host.streaming {
+            write_chunk(out, &host.response_body);
+            out.extend_from_slice(b"0\r\n\r\n");
+        } else {
+            host.write_head(out, false);
+            out.extend_from_slice(&host.response_body);
+        }
+        guest.uses += 1;
+        if guest.uses < self.options.max_reuse {
+            guest.store.data_mut().table.clear();
+            self.idle.borrow_mut().push(guest);
+        }
+        writer.write_all(out).await.ok()?;
+        Some(writer)
     }
 }
 
-struct Conn {
-    stream: TcpStream,
-    buf: Vec<u8>,
+async fn simple(
+    mut writer: OwnedWriteHalf,
+    out: &mut Vec<u8>,
+    status: u16,
+    message: &str,
+) -> Option<OwnedWriteHalf> {
+    use std::io::Write;
+    out.clear();
+    let _ = write!(
+        out,
+        "HTTP/1.1 {status} {}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\n\r\n{message}",
+        imports::reason(status),
+        message.len()
+    );
+    writer.write_all(out).await.ok()?;
+    (status < 500 || status == 503 || status == 504).then_some(writer)
+}
+
+struct Request<'a> {
+    method: &'a [u8],
+    target: &'a [u8],
+    headers: &'a [u8],
+    body: &'a [u8],
+}
+
+enum Parsed<'a> {
+    Incomplete,
+    Invalid(u16),
+    Ready(Request<'a>, usize),
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -400,228 +278,219 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        302 => "Found",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        500 => "Internal Server Error",
-        _ => "Status",
-    }
-}
-
-/// Handles one request at the front of `buf`; returns the bytes consumed, or
-/// `None` when the request is not complete yet.
-fn serve(
-    guest: Option<&mut Guest>,
-    buf: &[u8],
-    out: &mut Vec<u8>,
-) -> Option<usize> {
-    let end = find(buf, b"\r\n\r\n")?;
+fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
+    let Some(end) = find(buf, b"\r\n\r\n") else {
+        return if buf.len() > MAX_HEAD {
+            Parsed::Invalid(431)
+        } else {
+            Parsed::Incomplete
+        };
+    };
     let head = &buf[..end + 2];
-    let line_end = find(head, b"\r\n")?;
+    let Some(line_end) = find(head, b"\r\n") else {
+        return Parsed::Invalid(400);
+    };
     let mut parts = head[..line_end].splitn(3, |byte| *byte == b' ');
-    let (method, target) = (parts.next()?, parts.next()?);
+    let (Some(method), Some(target), Some(_version)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return Parsed::Invalid(400);
+    };
     let headers = &head[line_end + 2..];
-    let body_len = headers
-        .split(|byte| *byte == b'\n')
-        .find_map(|line| {
-            let line = std::str::from_utf8(line).ok()?.trim_end();
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())?
-        })
-        .unwrap_or(0);
+    let mut body_len = 0;
+    for line in headers.split(|byte| *byte == b'\n') {
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
+        let Some((name, value)) = line.trim_end().split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            match value.trim().parse::<usize>() {
+                Ok(len) => body_len = len,
+                Err(_) => return Parsed::Invalid(400),
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Parsed::Invalid(411);
+        }
+    }
+    if body_len > max_body {
+        return Parsed::Invalid(413);
+    }
     let total = end + 4 + body_len;
     if buf.len() < total {
-        return None;
+        return Parsed::Incomplete;
     }
-    let Some(guest) = guest else {
-        out.extend_from_slice(
-            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 13\r\n\r\nHello, World!",
-        );
-        return Some(total);
+    let request = Request {
+        method,
+        target,
+        headers,
+        body: &buf[end + 4..total],
     };
-    let host = guest.store.data_mut();
-    host.method.clear();
-    host.method.extend_from_slice(method);
-    host.target.clear();
-    host.target.extend_from_slice(target);
-    host.headers.clear();
-    host.headers.extend_from_slice(headers);
-    host.body.clear();
-    host.body.extend_from_slice(&buf[end + 4..total]);
-    host.body_read = false;
-    host.status = 500;
-    host.response_headers.clear();
-    host.response_body.clear();
-    if let Err(error) = guest.handle.call(&mut guest.store, (1, 10)) {
-        eprintln!("guest trapped: {error:?}");
-        std::process::exit(1);
-    }
-    let host = guest.store.data();
-    let _ = write!(out, "HTTP/1.1 {} {}\r\n", host.status, reason(host.status));
-    out.extend_from_slice(&host.response_headers);
-    let _ = write!(out, "content-length: {}\r\n\r\n", host.response_body.len());
-    out.extend_from_slice(&host.response_body);
-    Some(total)
+    Parsed::Ready(request, total)
 }
 
-fn listener(addr: SocketAddr) -> Result<TcpListener> {
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+async fn connection(pool: Rc<Pool>, stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let (mut reader, writer) = stream.into_split();
+    let mut writer = Some(writer);
+    let mut buf = Vec::with_capacity(8192);
+    let mut out = Vec::with_capacity(8192);
+    loop {
+        let mut start = 0;
+        loop {
+            match parse(&buf[start..], pool.options.max_body) {
+                Parsed::Incomplete => break,
+                Parsed::Invalid(status) => {
+                    if let Some(writer) = writer.take() {
+                        simple(
+                            writer,
+                            &mut out,
+                            status,
+                            imports::reason(status),
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                Parsed::Ready(request, used) => {
+                    let Some(current) = writer.take() else {
+                        return;
+                    };
+                    writer = pool.serve(&request, current, &mut out).await;
+                    if writer.is_none() {
+                        return;
+                    }
+                    start += used;
+                }
+            }
+        }
+        buf.drain(..start);
+        if buf.capacity() - buf.len() < 4096 {
+            buf.reserve(8192);
+        }
+        match reader.read_buf(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Copies the request target into guest memory before `handle` runs.
+async fn preload_target(store: &mut Store<Host>) -> Result<()> {
+    let len = store.data().target.len() as u32;
+    let (Some(realloc), Some(memory)) =
+        (store.data().realloc.clone(), store.data().memory)
+    else {
+        return Ok(());
+    };
+    if len == 0 {
+        return Ok(());
+    }
+    let at = realloc.call_async(&mut *store, (0, 0, 1, len)).await?;
+    let (data, host) = memory.data_and_store_mut(&mut *store);
+    data.get_mut(at as usize..(at + len) as usize)
+        .context("guest pointer out of bounds")?
+        .copy_from_slice(&host.target);
+    host.target_at = Some(at);
+    Ok(())
+}
+
+fn listener(addr: SocketAddr) -> Result<std::net::TcpListener> {
+    let socket = Socket::new(
+        Domain::for_address(addr),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
     socket.set_reuse_address(true)?;
     socket.set_reuse_port(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
     socket.listen(1024)?;
-    Ok(TcpListener::from_std(socket.into()))
+    Ok(socket.into())
 }
 
-fn worker(addr: SocketAddr, mut guest: Option<Guest>) -> Result<()> {
-    const LISTENER: Token = Token(usize::MAX);
-    let mut poll = Poll::new()?;
-    let mut events = Events::with_capacity(256);
-    let mut listener = listener(addr)?;
-    poll.registry()
-        .register(&mut listener, LISTENER, Interest::READABLE)?;
-    let mut conns: Vec<Option<Conn>> = Vec::new();
-    let mut free: Vec<usize> = Vec::new();
-    let mut out = Vec::with_capacity(64 * 1024);
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        poll.poll(&mut events, None)?;
-        for event in &events {
-            if event.token() == LISTENER {
-                while let Ok((mut stream, _)) = listener.accept() {
-                    stream.set_nodelay(true)?;
-                    let slot = free.pop().unwrap_or_else(|| {
-                        conns.push(None);
-                        conns.len() - 1
-                    });
-                    poll.registry().register(
-                        &mut stream,
-                        Token(slot),
-                        Interest::READABLE,
-                    )?;
-                    conns[slot] = Some(Conn {
-                        stream,
-                        buf: Vec::with_capacity(8192),
-                    });
-                }
-                continue;
-            }
-            let slot = event.token().0;
-            let Some(conn) = conns[slot].as_mut() else {
-                continue;
-            };
-            let mut closed = false;
-            loop {
-                match conn.stream.read(&mut chunk) {
-                    Ok(0) => {
-                        closed = true;
-                        break;
-                    }
-                    Ok(n) => conn.buf.extend_from_slice(&chunk[..n]),
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        break;
-                    }
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => {
-                        closed = true;
-                        break;
-                    }
-                }
-            }
-            out.clear();
-            let mut start = 0;
-            while let Some(used) =
-                serve(guest.as_mut(), &conn.buf[start..], &mut out)
-            {
-                start += used;
-            }
-            conn.buf.drain(..start);
-            if !out.is_empty() && write_all(&mut conn.stream, &out).is_err() {
-                closed = true;
-            }
-            if closed {
-                let mut conn = conns[slot].take().expect("open connection");
-                let _ = poll.registry().deregister(&mut conn.stream);
-                free.push(slot);
-            }
+fn worker(
+    engine: Engine,
+    pre: Option<InstancePre<Host>>,
+    options: Options,
+) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&runtime, async move {
+        let listener =
+            tokio::net::TcpListener::from_std(listener(options.addr)?)?;
+        let client = reqwest::Client::builder()
+            .timeout(options.timeout)
+            .build()?;
+        let pool = Rc::new(Pool {
+            engine,
+            pre,
+            slots: Semaphore::new(options.instances_per_thread),
+            options,
+            client,
+            idle: RefCell::new(Vec::new()),
+        });
+        loop {
+            let (stream, _) = listener.accept().await?;
+            tokio::task::spawn_local(connection(Rc::clone(&pool), stream));
         }
-    }
-}
-
-fn write_all(stream: &mut TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
-    while !bytes.is_empty() {
-        match stream.write(bytes) {
-            Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::Interrupted
-                ) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
+    })
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let mut addr: SocketAddr = "127.0.0.1:8080".parse()?;
-    let mut threads = 4;
-    let mut module_path = None;
-    let mut pooling = false;
-    let mut static_mode = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--addr" => addr = args.next().context("--addr value")?.parse()?,
-            "--threads" => {
-                threads = args.next().context("--threads value")?.parse()?
-            }
-            "--pooling" => pooling = true,
-            "--static" => static_mode = true,
-            path if module_path.is_none() => {
-                module_path = Some(path.to_owned())
-            }
-            other => bail!("unexpected argument {other}"),
-        }
-    }
+    let options = Options::parse()?;
+    let instances = options.threads * options.instances_per_thread;
     let mut config = Config::new();
     config.cranelift_opt_level(OptLevel::Speed);
-    if pooling {
-        config.allocation_strategy(InstanceAllocationStrategy::Pooling(
-            PoolingAllocationConfig::default(),
-        ));
+    config.epoch_interruption(options.epoch);
+    if options.pooling {
+        let mut pooling = PoolingAllocationConfig::default();
+        pooling
+            .total_core_instances(instances as u32)
+            .total_memories(instances as u32)
+            .total_tables(instances as u32)
+            // One stack for the request plus one for nested `cabi_realloc`.
+            .total_stacks(2 * instances as u32)
+            .max_memory_size(options.max_memory);
+        config
+            .allocation_strategy(InstanceAllocationStrategy::Pooling(pooling));
     }
     let engine = Engine::new(&config)?;
-    let pre = if static_mode {
-        None
-    } else {
-        let path = module_path
-            .context("usage: lean-wasmtime-host [options] <core.wasm>")?;
-        let module = Module::from_file(&engine, &path)?;
-        let mut linker = Linker::new(&engine);
-        link(&mut linker)?;
-        linker.define_unknown_imports_as_traps(&module)?;
-        Some(linker.instantiate_pre(&module)?)
+    let pre = match (&options.module, options.static_mode) {
+        (_, true) => None,
+        (Some(path), false) => {
+            let module = Module::from_file(&engine, path)?;
+            let mut linker = Linker::new(&engine);
+            imports::link(&mut linker)?;
+            linker.define_unknown_imports_as_traps(&module)?;
+            Some(linker.instantiate_pre(&module)?)
+        }
+        (None, false) => {
+            bail!("usage: lean-wasmtime-host [options] <core.wasm>")
+        }
     };
-    let handles: Vec<_> = (0..threads)
+    if options.epoch {
+        let ticker = engine.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(EPOCH_TICK);
+                ticker.increment_epoch();
+            }
+        });
+    }
+    let options = Arc::new(options);
+    let workers: Vec<_> = (0..options.threads)
         .map(|_| {
-            let engine = engine.clone();
-            let pre = pre.clone();
-            std::thread::spawn(move || -> Result<()> {
-                let guest =
-                    pre.map(|pre| Guest::new(&engine, &pre)).transpose()?;
-                worker(addr, guest)
-            })
+            let (engine, pre, options) =
+                (engine.clone(), pre.clone(), (*options).clone());
+            std::thread::spawn(move || worker(engine, pre, options))
         })
         .collect();
-    for handle in handles {
-        handle.join().expect("worker thread")?;
+    for worker in workers {
+        worker.join().expect("worker thread")?;
     }
     Ok(())
 }
