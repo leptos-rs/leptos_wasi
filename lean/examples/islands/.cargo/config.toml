@@ -1,0 +1,4 @@
+[env]
+# `HydrationScripts` names the browser files after this at compile time;
+# cargo-leptos writes `pkg/islands.js` and `pkg/islands.wasm`.
+LEPTOS_OUTPUT_NAME = "islands"

@@ -24,6 +24,8 @@ wasi = "=0.14.7"
 meta = ["dep:leptos_meta"]
 # `App::nonce` and `App::csp`: a per-page CSP nonce.
 nonce = ["leptos/nonce"]
+# Islands SSR: `#[island]` components render `<leptos-island>` markers.
+islands = ["leptos/islands"]
 
 [workspace]
 members = [".", "bench"]

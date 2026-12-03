@@ -887,6 +887,29 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
             w32(&mut cx, ret + 4, 0);
         },
     )?;
+    // Seeds the guest's CSPRNG (Leptos' CSP nonces); `rand` reseeds from
+    // it periodically, not per request.
+    linker.func_wrap(
+        "wasi:random/random@0.2.12",
+        "get-random-u64",
+        |_: Cx<'_>| -> Result<u64> {
+            let mut bytes = [0; 8];
+            getrandom::getrandom(&mut bytes)
+                .map_err(|error| wasmtime::format_err!("getrandom: {error}"))?;
+            Ok(u64::from_le_bytes(bytes))
+        },
+    )?;
+    // No preopened directories: a guest `std::fs` call (such as Leptos'
+    // `HydrationScripts` looking for a split manifest) fails with ENOENT
+    // instead of trapping.
+    linker.func_wrap(
+        "wasi:filesystem/preopens@0.2.0",
+        "get-directories",
+        |mut cx: Cx<'_>, ret: u32| {
+            w32(&mut cx, ret, 4);
+            w32(&mut cx, ret + 4, 0);
+        },
+    )?;
     let started = std::time::Instant::now();
     linker.func_wrap(
         "wasi:clocks/monotonic-clock@0.2.0",

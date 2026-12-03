@@ -98,6 +98,33 @@ bytes from `rand`'s thread RNG (ChaCha12), which reseeds from
 Leptos 0.8 `HydrationScripts` writes the nonce into `crossorigin`; on pages
 with a nonce the adapter rewrites that to `crossorigin="" nonce="…"`.
 
+## Islands and split WASM (`islands` feature)
+
+The `islands` feature passes `leptos/islands` through; islands render like
+any other SSR page, and the app renders
+`<HydrationScripts options islands=true/>`.
+`App::split_manifest(pkg, manifest)` takes the contents of
+`__wasm_split_manifest.json` from `cargo leptos build --split` (built with
+`hash-files = false`, because Leptos finds hashed names through
+`current_exe()`). Each page then collects the `#[lazy]` functions it runs
+during SSR and adds `<link rel="preload">` for their chunks and
+`<link rel="modulepreload">` for the split loader before `</head>`, with
+the page nonce. A page that runs no lazy function gets no extra markup.
+
+`#[island(lazy)]` islands only become lazy in the browser build, so they
+add no preload: the browser fetches the island's chunk when it hydrates
+an island of that kind, and pages without one never fetch it. This matches
+`leptos_axum`.
+
+`HydrationScripts` also tries to read the manifest from
+`site-root/pkg` with `std::fs` once per instance. Without a preopened
+directory that read fails, which is harmless; the custom host answers
+`wasi:filesystem/preopens` with no directories for this reason.
+
+`examples/islands` is a complete app (lazy island, typed server function,
+CSP, embedded `/pkg`, two routes); its README covers the build and the
+browser test.
+
 ## Router redirects
 
 `<Redirect>` during SSR answers 302 with the resolved path. The hook is set

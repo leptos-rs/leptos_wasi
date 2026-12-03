@@ -269,6 +269,13 @@ uncached SSR is recorded; the existing paths are gated.
 **Bench:** SSR `/islands`, with the browser assets on `/pkg/*` from Phase
 2; existing paths gated.
 
+**Outcome:** `#[island(lazy)]` only registers a lazy function in the
+browser build, so lazy islands get no server preload (as in
+`leptos_axum`); preloads apply to `#[lazy]` functions run during SSR.
+`HydrationScripts` reads the manifest with `std::fs`, so the custom host
+now answers `wasi:filesystem/preopens` (no directories) and
+`wasi:random/random` (nonce seeding) instead of trapping.
+
 ### Phase 6: `islands-router`
 
 - **Feature `islands-router`:** passes `tachys/islands` through.

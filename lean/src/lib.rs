@@ -21,6 +21,7 @@ pub mod host;
 mod io;
 mod request;
 mod routes;
+mod split;
 
 pub use assets::{
     Assets, PathError, content_type, normalize as normalize_asset_path,
@@ -43,6 +44,7 @@ use leptos_router::location::RequestUrl;
 use request::Held;
 use routes::Table;
 use server_fn::{ServerFn, axum::AxumServerFnBackend};
+use split::Split;
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
@@ -220,6 +222,7 @@ pub struct App {
     meta: bool,
     #[cfg(feature = "nonce")]
     nonce: Option<Option<&'static str>>,
+    split: Option<Split>,
     cached: RefCell<Vec<(&'static str, Option<Bytes>)>>,
     routes: OnceCell<Option<Table>>,
 }
@@ -245,6 +248,7 @@ impl App {
             meta: false,
             #[cfg(feature = "nonce")]
             nonce: None,
+            split: None,
             cached: RefCell::new(Vec::new()),
             routes: OnceCell::new(),
         }
@@ -290,6 +294,23 @@ impl App {
     #[cfg(feature = "nonce")]
     pub fn csp(mut self, policy: &'static str) -> Self {
         self.nonce = Some(Some(policy));
+        self
+    }
+
+    /// Emits preload links for `#[lazy]` code the page renders, from the
+    /// `__wasm_split_manifest.json` written by `cargo leptos build --split`
+    /// (embed it with `include_str!`). `pkg` is the URL path the browser
+    /// files are served under, for example `/pkg`. Leptos reads the manifest
+    /// from disk itself, which a WASI component usually cannot.
+    ///
+    /// # Panics
+    /// If `manifest` is not a split manifest; it is fixed at build time.
+    pub fn split_manifest(mut self, pkg: &str, manifest: &str) -> Self {
+        let split = Split::new(pkg, manifest, DEFAULT_SPLIT_LOADER)
+            .unwrap_or_else(|error| {
+                panic!("invalid split manifest: {}", error.0)
+            });
+        self.split = Some(split);
         self
     }
 
@@ -553,8 +574,12 @@ impl App {
         let scope = Scope::new();
         #[cfg(feature = "nonce")]
         let (mut policy, mut page_nonce) = (None, None);
+        let mut prefetch = None;
         let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
+            if let Some(split) = &self.split {
+                prefetch = Some(split.provide());
+            }
             #[cfg(feature = "nonce")]
             if let (Some(template), None) = (self.nonce, slot) {
                 let nonce = leptos::nonce::Nonce::new();
@@ -585,6 +610,23 @@ impl App {
             #[cfg(not(feature = "meta"))]
             shell().to_html_stream_in_order()
         });
+        #[cfg(not(feature = "nonce"))]
+        let page_nonce: Option<String> = None;
+        let mut rewrite =
+            (prefetch.is_some() || page_nonce.is_some()).then(|| {
+                Rewrite {
+                    split: self.split.clone().zip(prefetch),
+                    crossorigin: page_nonce.as_ref().map(|nonce| {
+                        // Leptos 0.8 `HydrationScripts` puts the nonce in
+                        // `crossorigin`; move it to `nonce`, CORS anonymous.
+                        (
+                            format!("crossorigin=\"{nonce}\""),
+                            format!("crossorigin=\"\" nonce=\"{nonce}\""),
+                        )
+                    }),
+                    nonce: page_nonce,
+                }
+            });
         let Some(slot) = slot else {
             let mut reply = Reply::new(status, HTML, Bytes::new());
             #[cfg(feature = "nonce")]
@@ -593,22 +635,12 @@ impl App {
                     .headers
                     .insert(header::CONTENT_SECURITY_POLICY, policy);
             }
-            #[cfg(feature = "nonce")]
-            if let Some(nonce) = page_nonce {
-                // Leptos 0.8 `HydrationScripts` puts the nonce in
-                // `crossorigin`; move it to `nonce` and keep CORS anonymous.
-                let wrong = format!("crossorigin=\"{nonce}\"");
-                let right = format!("crossorigin=\"\" nonce=\"{nonce}\"");
-                reply.body = Body::Stream(Box::pin(html.map(move |chunk| {
-                    Bytes::from(if chunk.contains(&wrong) {
-                        chunk.replace(&wrong, &right)
-                    } else {
-                        chunk
-                    })
-                })));
-                return Some((reply, Some(scope)));
-            }
-            reply.body = Body::Stream(Box::pin(html.map(Bytes::from)));
+            reply.body = match rewrite {
+                None => Body::Stream(Box::pin(html.map(Bytes::from))),
+                Some(mut rewrite) => Body::Stream(Box::pin(
+                    html.map(move |chunk| Bytes::from(rewrite.chunk(chunk))),
+                )),
+            };
             return Some((reply, Some(scope)));
         };
         let page = exec::drive(
@@ -617,7 +649,10 @@ impl App {
                 let mut html = std::pin::pin!(html);
                 let mut page = String::new();
                 while let Some(chunk) = html.next().await {
-                    page.push_str(&chunk);
+                    match &mut rewrite {
+                        Some(rewrite) => page.push_str(&rewrite.chunk(chunk)),
+                        None => page.push_str(&chunk),
+                    }
                 }
                 page
             },
@@ -626,6 +661,30 @@ impl App {
         let page = Bytes::from(page);
         self.cached.borrow_mut()[slot].1 = Some(page.clone());
         Some((Reply::new(StatusCode::OK, HTML, page), None))
+    }
+}
+
+/// Per-page edits to the rendered HTML, only built when a feature needs one.
+struct Rewrite {
+    split: Option<(Split, leptos::PrefetchLazyFn)>,
+    crossorigin: Option<(String, String)>,
+    nonce: Option<String>,
+}
+
+impl Rewrite {
+    fn chunk(&mut self, mut chunk: String) -> String {
+        // The first chunk holds `<head>`; lazy modules requested later
+        // (inside `<Suspense>`) get no preload link.
+        if let Some((split, prefetch)) = self.split.take() {
+            let links = split.links(&prefetch, self.nonce.as_deref());
+            chunk = split::insert_before_head_end(chunk, &links);
+        }
+        if let Some((wrong, right)) = &self.crossorigin
+            && chunk.contains(wrong.as_str())
+        {
+            chunk = chunk.replace(wrong.as_str(), right);
+        }
+        chunk
     }
 }
 
@@ -642,6 +701,10 @@ fn refusal(refused: Refused) -> Reply {
     };
     Reply::text(message).with_status(refused.status())
 }
+
+/// The split loader `cargo leptos build --split` writes when file hashing is
+/// off; hashing needs `current_exe()`, which WASI does not have.
+const DEFAULT_SPLIT_LOADER: &str = "__wasm_split.______________________.js";
 
 /// Answers `HEAD`: the head of the `GET` response, without its body.
 struct HeadOnly<'a>(&'a mut dyn Output);

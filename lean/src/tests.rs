@@ -642,6 +642,83 @@ fn csp_header_carries_the_page_nonce() {
     assert!(!cached.text().contains("nonce="), "{}", cached.text());
 }
 
+const SPLIT_MANIFEST: &str =
+    r#"{"lazy_a": ["chunk_1", "chunk_2"], "lazy_b": ["chunk_2"]}"#;
+
+fn split_shell(ids: &'static [&'static str]) -> impl IntoView {
+    for id in ids {
+        leptos::prefetch_lazy_fn_on_server(id);
+    }
+    view! {
+        <html>
+            <head><title>"t"</title></head>
+            <body><p>"body"</p></body>
+        </html>
+    }
+}
+
+#[test]
+fn split_preloads_go_before_head_end() {
+    let app = App::new()
+        .split_manifest("/pkg/", SPLIT_MANIFEST)
+        .ssr(|| split_shell(&["lazy_a", "lazy_b"]));
+    let html = get(&app, "/").text();
+    let head = html.split("</head>").next().unwrap();
+    assert_eq!(head.matches("rel=\"preload\"").count(), 2, "{html}");
+    assert!(head.contains(
+        "<link rel=\"preload\" href=\"/pkg/chunk_1.wasm\" as=\"fetch\" \
+         type=\"application/wasm\" crossorigin=\"\">"
+    ));
+    assert!(head.contains("href=\"/pkg/chunk_2.wasm\""));
+    assert!(head.contains(&format!(
+        "<link rel=\"modulepreload\" href=\"/pkg/{DEFAULT_SPLIT_LOADER}\" \
+         crossorigin=\"\">"
+    )));
+}
+
+#[test]
+fn split_without_prefetch_or_manifest_adds_nothing() {
+    let none = App::new()
+        .split_manifest("/pkg", SPLIT_MANIFEST)
+        .ssr(|| split_shell(&[]));
+    assert!(!get(&none, "/").text().contains("<link"));
+    let unknown = App::new()
+        .split_manifest("/pkg", SPLIT_MANIFEST)
+        .ssr(|| split_shell(&["missing"]));
+    assert!(!get(&unknown, "/").text().contains("<link"));
+    let no_manifest = App::new().ssr(|| split_shell(&["lazy_a"]));
+    assert!(!get(&no_manifest, "/").text().contains("<link"));
+}
+
+#[test]
+#[should_panic(expected = "invalid split manifest")]
+fn split_manifest_must_parse() {
+    _ = App::new().split_manifest("/pkg", "not json");
+}
+
+#[cfg(feature = "nonce")]
+#[test]
+fn split_preloads_carry_the_nonce() {
+    let app = App::new()
+        .nonce()
+        .split_manifest("/pkg", SPLIT_MANIFEST)
+        .ssr(|| split_shell(&["lazy_b"]));
+    let html = get(&app, "/").text();
+    let nonce = html
+        .split("nonce=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("nonce")
+        .to_owned();
+    assert_eq!(
+        html.matches(&format!("crossorigin=\"\" nonce=\"{nonce}\""))
+            .count(),
+        2,
+        "{html}"
+    );
+    assert!(!html.contains(&format!("crossorigin=\"{nonce}\"")));
+}
+
 /// Not a test: prints native time per uncached SSR request.
 /// `cargo test --release -p leptos-wasi-lean -- --ignored --nocapture ssr_cost`
 #[test]

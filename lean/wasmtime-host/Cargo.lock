@@ -824,6 +824,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "bytes",
+ "getrandom 0.2.17",
  "reqwest",
  "socket2 0.5.10",
  "tokio",
