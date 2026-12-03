@@ -22,6 +22,8 @@ The example uses Preview 2, its original fixture, and Wasmtime instance reuse 12
 
 The comparison ran successfully but did not reproduce the exact historical throughput (37–39k SSR, 64–69k `get_test`). The example reports the historical library at `6d7d7f8`; this checkout uses `71816db2910c102bb47c061c2858b2a3bdcdc5a9`. The historical record specifies 8 vCPUs, not their model. No CPU quota was present here. This is not an isolated revision or hardware comparison. See [reference-reproduction.csv](reference-reproduction.csv).
 
+The maintained example pins server/client to CPUs 0–3/4–7 and uses reuse 128, as does the historical comparison table. The reuse 20,000 / 64-chunk settings are a separate tuning experiment, not missing flags in that reproduction. Current main includes PR #46 (`d058217`); the example selects Preview 2 with tracing disabled, and its handler still uses the reduced-host-call response path. Neither a missing PR #46 nor the absence of optional tuning establishes the cause of the historical gap on this machine.
+
 ### Build and socket pilot
 
 Single 5-second timed run per setting with 64 connections and a 2-second warmup, all HTTP 200. This is directional, not a statistically resolved ranking. See [reference-pilot.csv](reference-pilot.csv) for p99 and RSS.
@@ -48,7 +50,33 @@ Single 5-second timed run per setting with 64 connections and a 2-second warmup,
 
 ### Full parity protocol
 
-The timed parity matrix is in progress. The pilot above is not a substitute for it.
+**Partial: matrix stopped at 102/174 timed samples.** Only completed, validated runs are included in [reference-oha-partial.csv](reference-oha-partial.csv). Each cell is requests/s / p50 ms / p99 ms / peak RSS MiB **(n = completed runs)**. A dash means not measured or not implemented. Cells with one sample are not replicated; the uneven completion and missing third round prevent treating this as the planned full comparison.
+
+#### 20 connections
+
+| Stack | Plaintext | JSON | Path parameter | SSR |
+|---|---:|---:|---:|---:|
+| Ruvel | 329,683 / 0.055 / 0.174 / 6.8 (n=2) | 321,203 / 0.056 / 0.179 / 6.8 (n=2) | 311,870 / 0.057 / 0.187 / 6.9 (n=2) | — |
+| Laravel Rust | 153,773 / 0.126 / 0.245 / 19.0 (n=2) | 152,561 / 0.126 / 0.254 / 19.1 (n=2) | 147,727 / 0.132 / 0.240 / 19.1 (n=2) | — |
+| ntex | 338,137 / 0.054 / 0.105 / 9.5 (n=2) | 327,883 / 0.054 / 0.103 / 9.5 (n=2) | 345,096 / 0.053 / 0.097 / 9.6 (n=2) | — |
+| leptos_wasi + Wasmtime P2 tuned | 47,230 / 0.416 / 0.844 / 26.8 (n=2) | 50,218 / 0.391 / 0.798 / 26.5 (n=2) | 62,575 / 0.313 / 0.635 / 26.8 (n=2) | 38,061 / 0.523 / 0.979 / 26.9 (n=2) |
+| leptos_wasi + Wasmtime P3 | 28,604 / 0.670 / 1.393 / 29.6 (n=2) | 27,526 / 0.689 / 1.491 / 30.1 (n=2) | 28,241 / 0.694 / 1.476 / 30.3 (n=2) | 21,423 / 0.891 / 1.816 / 30.6 (n=2) |
+| leptos_wasi + Spin P2 default | 9,722 / 1.673 / 4.265 / 54.9 (n=2) | 9,891 / 1.666 / 3.827 / 55.1 (n=2) | 9,943 / 1.967 / 3.742 / 55.1 (n=2) | 9,047 / 1.486 / 41.964 / 55.2 (n=2) |
+| leptos_wasi + Spin final P3 TCP_NODELAY experiment | 17,009 / 1.131 / 2.247 / 85.4 (n=2) | 16,892 / 1.142 / 2.238 / 85.7 (n=2) | 16,872 / 1.160 / 2.476 / 89.3 (n=2) | 12,169 / 1.599 / 3.157 / 89.4 (n=2) |
+| leptos-spin + Spin March RC TCP_NODELAY experiment | 4,549 / 4.609 / 8.385 / 115.2 (n=2) | 4,603 / 4.467 / 8.289 / 117.8 (n=2) | 4,451 / 4.364 / 8.878 / 120.5 (n=2) | 3,448 / 5.833 / 11.270 / 127.6 (n=2) |
+
+#### 64 connections
+
+| Stack | Plaintext | JSON | Path parameter | SSR |
+|---|---:|---:|---:|---:|
+| Ruvel | 281,020 / 0.210 / 0.540 / 7.1 (n=1) | 316,794 / 0.180 / 0.502 / 7.2 (n=1) | 366,806 / 0.163 / 0.380 / 7.3 (n=1) | — |
+| Laravel Rust | 133,309 / 0.478 / 0.974 / 19.7 (n=2) | 134,366 / 0.461 / 0.996 / 20.3 (n=2) | 127,200 / 0.503 / 1.014 / 20.5 (n=2) | — |
+| ntex | 338,104 / 0.192 / 0.296 / 10.7 (n=2) | 326,900 / 0.185 / 0.321 / 10.9 (n=2) | 342,471 / 0.185 / 0.305 / 10.9 (n=2) | — |
+| leptos_wasi + Wasmtime P2 tuned | 49,074 / 1.290 / 2.874 / 32.8 (n=2) | 49,649 / 1.271 / 2.792 / 35.6 (n=2) | 60,837 / 1.048 / 2.243 / 35.6 (n=2) | 34,078 / 1.868 / 4.220 / 34.7 (n=2) |
+| leptos_wasi + Wasmtime P3 | 28,334 / 2.271 / 4.359 / 37.4 (n=2) | 24,988 / 2.578 / 5.098 / 38.8 (n=2) | 30,976 / 2.069 / 4.410 / 39.9 (n=2) | 19,614 / 3.301 / 7.615 / 39.6 (n=2) |
+| leptos_wasi + Spin P2 default | 8,984 / 7.095 / 13.794 / 56.7 (n=2) | 8,087 / 7.782 / 14.717 / 57.0 (n=1) | 8,142 / 7.751 / 14.697 / 57.1 (n=1) | 7,368 / 8.485 / 16.428 / 57.2 (n=1) |
+| leptos_wasi + Spin final P3 TCP_NODELAY experiment | 17,885 / 3.582 / 6.569 / 125.5 (n=1) | 13,097 / 4.898 / 9.018 / 131.7 (n=1) | 14,107 / 4.527 / 8.910 / 140.9 (n=1) | 11,235 / 5.646 / 10.665 / 142.2 (n=1) |
+| leptos-spin + Spin March RC TCP_NODELAY experiment | 3,213 / 19.812 / 35.633 / 264.4 (n=1) | 3,185 / 19.890 / 35.900 / 273.3 (n=1) | 4,168 / 14.783 / 32.099 / 289.4 (n=1) | 3,699 / 17.230 / 31.254 / 314.0 (n=1) |
 
 - Same machine, masks and pinned native release binaries as the archived comparison. One server at a time, HTTP/1.1 keep-alive, 20 and 64 connections, oha with four workers, a 25-second concurrent warmup and a 15-second timed window, three rounds with rotated/reversed stack order. The runner checks status, response body and media type on every endpoint before timing, including a second path ID, and rejects oha errors and non-2xx responses. Median latency and RSS are medians of the run-level values, not a pooled percentile.
 - The Wasmtime P2 selection is the locally precompiled optimized build with reuse 20,000 and 64 body chunks. The P3 comparison uses the optimized build, reuse 128/16, and one body chunk. Those rows compare each ABI's chosen configuration, not an ABI-only change. Spin P2 is stock; both P3 Spin rows use the labeled local TCP_NODELAY experiment. All Spin guests use the optimized Cargo profile.
