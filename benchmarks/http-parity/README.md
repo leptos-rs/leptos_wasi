@@ -2,6 +2,8 @@
 
 This fixture builds Preview 2 and final Preview 3 components against the checkout's `leptos-wasi-runtime`. Both hosts can run both ABIs. See [RESULTS.md](RESULTS.md) for measurements.
 
+See [Direct Wasmtime](direct-wasmtime/README.md) for the standalone WASI HTTP guest and the shorter, matched Wasmtime tuning runs.
+
 `/plain` and `/json` are typed Leptos server functions. `/users/<id>` echoes one segment using the same prefix callback on both ABIs; no file is opened. `/` renders a small SSR page through a cached route table. No hydration or database work is included.
 
 ## Reproduce
