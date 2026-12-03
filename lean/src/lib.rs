@@ -552,7 +552,7 @@ impl App {
         let parts = self.parts.then(|| self.parts(target, &method)).flatten();
         let scope = Scope::new();
         #[cfg(feature = "nonce")]
-        let mut policy = None;
+        let (mut policy, mut page_nonce) = (None, None);
         let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
             #[cfg(feature = "nonce")]
@@ -562,6 +562,7 @@ impl App {
                     HeaderValue::from_str(&template.replace("{nonce}", &nonce))
                         .ok()
                 });
+                page_nonce = Some(nonce.to_string());
                 provide_context(nonce);
             }
             if let Some(parts) = parts {
@@ -591,6 +592,21 @@ impl App {
                 reply
                     .headers
                     .insert(header::CONTENT_SECURITY_POLICY, policy);
+            }
+            #[cfg(feature = "nonce")]
+            if let Some(nonce) = page_nonce {
+                // Leptos 0.8 `HydrationScripts` puts the nonce in
+                // `crossorigin`; move it to `nonce` and keep CORS anonymous.
+                let wrong = format!("crossorigin=\"{nonce}\"");
+                let right = format!("crossorigin=\"\" nonce=\"{nonce}\"");
+                reply.body = Body::Stream(Box::pin(html.map(move |chunk| {
+                    Bytes::from(if chunk.contains(&wrong) {
+                        chunk.replace(&wrong, &right)
+                    } else {
+                        chunk
+                    })
+                })));
+                return Some((reply, Some(scope)));
             }
             reply.body = Body::Stream(Box::pin(html.map(Bytes::from)));
             return Some((reply, Some(scope)));

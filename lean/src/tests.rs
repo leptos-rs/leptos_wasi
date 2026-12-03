@@ -596,7 +596,14 @@ fn csp_header_carries_the_page_nonce() {
         .cache_ssr(&["/static"])
         .ssr(|| {
             let nonce = leptos::nonce::use_nonce().map(|n| n.to_string());
-            view! { <script nonce=nonce.clone()>"1"</script><p>{nonce}</p> }
+            let options = leptos::config::LeptosOptions::builder()
+                .output_name("app")
+                .build();
+            view! {
+                <HydrationScripts options />
+                <script nonce=nonce.clone()>"1"</script>
+                <p>{nonce}</p>
+            }
         });
     let first = get(&app, "/");
     let policy = first.header(header::CONTENT_SECURITY_POLICY);
@@ -611,6 +618,22 @@ fn csp_header_carries_the_page_nonce() {
         first.text().contains(&format!("nonce=\"{nonce}\"")),
         "{}",
         first.text()
+    );
+    let html = first.text();
+    assert!(
+        !html.contains(&format!("crossorigin=\"{nonce}\"")),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches(&format!("crossorigin=\"\" nonce=\"{nonce}\""))
+            .count(),
+        2,
+        "{html}"
+    );
+    assert_eq!(
+        html.matches(&format!("nonce=\"{nonce}\"")).count(),
+        4,
+        "{html}"
     );
     let second = get(&app, "/");
     assert_ne!(second.header(header::CONTENT_SECURITY_POLICY), policy);

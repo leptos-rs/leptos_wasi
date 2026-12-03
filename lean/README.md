@@ -95,6 +95,8 @@ each `{nonce}` in `policy` replaced, for example
 bytes from `rand`'s thread RNG (ChaCha12), which reseeds from
 `wasi:random` every 64 KiB, so one host call per 4096 pages. Pages in
 `cache_ssr` are replayed byte for byte and get no nonce or header.
+Leptos 0.8 `HydrationScripts` writes the nonce into `crossorigin`; on pages
+with a nonce the adapter rewrites that to `crossorigin="" nonce="…"`.
 
 ## Router redirects
 
