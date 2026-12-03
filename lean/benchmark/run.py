@@ -22,23 +22,42 @@ ENDPOINTS = {
 }
 
 
-def smoke(base, server, paths):
-    checks = {path: ENDPOINTS[path] for path in paths}
+def expectation(stack, path):
+    """(body or None, exact, mime or None, status) for a path.
+
+    Paths outside ENDPOINTS are described by the stack's optional
+    "expect": {"/path": {"status": 404, "contains": "...", "mime": "..."}}.
+    """
+    if path in ENDPOINTS:
+        body, mime = ENDPOINTS[path]
+        return body, path not in ("/", "/cached"), mime, 200
+    spec = stack.get("expect", {}).get(path, {})
+    contains = spec.get("contains")
+    return (contains.encode() if contains else None), False, spec.get("mime"), spec.get("status", 200)
+
+
+def fetch(url):
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            return response.status, response.read(), response.headers.get_content_type()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers.get_content_type()
+
+
+def smoke(base, server, stack, paths):
+    checks = {path: expectation(stack, path) for path in paths}
     if "/users/12345" in checks:
-        checks["/users/67890"] = (b"67890", "text/plain")
+        checks["/users/67890"] = (b"67890", True, "text/plain", 200)
     for _ in range(300):
         if server.poll() is not None:
             raise RuntimeError(f"server exited with status {server.returncode}; see server log")
         try:
-            for path, (body, mime) in checks.items():
-                with urllib.request.urlopen(base + path, timeout=2) as response:
-                    actual = response.read()
-                    matches = body in actual if path in ("/", "/cached") else actual == body
-                    if response.status != 200 or not matches or response.headers.get_content_type() != mime:
-                        raise RuntimeError(f"{path}: unexpected response {response.status}, {actual[:300]!r}")
+            for path, (body, exact, mime, status) in checks.items():
+                code, actual, kind = fetch(base + path)
+                matches = body is None or (actual == body if exact else body in actual)
+                if code != status or not matches or (mime and kind != mime):
+                    raise RuntimeError(f"{path}: unexpected response {code} {kind}, {actual[:300]!r}")
             return
-        except urllib.error.HTTPError as error:
-            raise RuntimeError(f"{error.url}: unexpected HTTP status {error.code}") from error
         except urllib.error.URLError:
             time.sleep(0.1)
     raise RuntimeError("server did not become healthy; see server log")
@@ -60,7 +79,7 @@ def rss_kib(pid):
     return int(re.search(r"^VmRSS:\s+(\d+)", status, re.MULTILINE)[1])
 
 
-def measure(args, url, pid, log, duration, concurrency):
+def measure(args, url, pid, log, duration, concurrency, status=200):
     command = [
         "taskset", "-c", args.client_cpus, args.oha, "--no-tui",
         "--output-format", "json", "--http-version", "1.1", "-w",
@@ -79,7 +98,7 @@ def measure(args, url, pid, log, duration, concurrency):
     result = json.loads(log.read_text())
     statuses = result["statusCodeDistribution"]
     if not statuses or result["errorDistribution"] or any(
-        not 200 <= int(status) < 300 for status in statuses
+        int(code) != status for code in statuses
     ):
         raise RuntimeError(f"invalid load run; see {log}")
     latency = result["latencyPercentiles"]
@@ -105,7 +124,7 @@ def running_server(args, stack, log, addr):
             start_new_session=True, stdout=output, stderr=subprocess.STDOUT,
         )
         try:
-            smoke(f"http://{addr}", server, stack["paths"])
+            smoke(f"http://{addr}", server, stack, stack["paths"])
             yield spin_trigger_pid(server.pid) if stack.get("spin") else server.pid
         finally:
             try:
@@ -139,9 +158,10 @@ def run(args):
                 with running_server(args, stack, args.output / f"{tag}-server.log", addr) as pid:
                     for index, path in enumerate(paths):
                         prefix = args.output / f"{tag}-{index}"
+                        status = expectation(stack, path)[3]
                         if args.warmup:
-                            measure(args, base + path, pid, prefix.with_suffix(".warmup"), args.warmup, concurrency)
-                        measurement = measure(args, base + path, pid, prefix.with_suffix(".json"), args.duration, concurrency)
+                            measure(args, base + path, pid, prefix.with_suffix(".warmup"), args.warmup, concurrency, status)
+                        measurement = measure(args, base + path, pid, prefix.with_suffix(".json"), args.duration, concurrency, status)
                         row = (stack["label"], round_index + 1, concurrency, path, *measurement)
                         writer.writerow(row)
                         data.flush()
@@ -160,7 +180,7 @@ if __name__ == "__main__":
     parser.add_argument("--concurrency", type=int, nargs="+", default=[64])
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--duration", type=int, default=10)
-    parser.add_argument("--path", action="append", choices=ENDPOINTS)
+    parser.add_argument("--path", action="append")
     opts = parser.parse_args()
     if min(opts.rounds, opts.duration, *opts.concurrency) < 1 or opts.warmup < 0:
         parser.error("rounds, duration and concurrency must be positive; warmup must be nonnegative")

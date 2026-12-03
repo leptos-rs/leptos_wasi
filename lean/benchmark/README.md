@@ -46,6 +46,33 @@ Use `regression.json` after an adapter change: compare its medians with
 `results/run14.csv` (custom host) and the `wasmtime serve` column. Run-to-
 run spread is about ±5%, so only treat larger moves as regressions.
 
+## A/B gate for a change
+
+Build the base and the candidate guest into separate directories, then
+measure both in the same run:
+
+```sh
+BENCH_OUT=$PWD/out/base ./build.sh --guest-only --ref <base-ref>
+BENCH_OUT=$PWD/out/cand ./build.sh --guest-only
+BASE=$PWD/out/base CANDIDATE=$PWD/out/cand \
+  python3 run.py --plan plans/ab.json --oha /path/to/oha --output results/ab
+python3 compare.py results/ab/measurements.csv
+```
+
+`compare.py` passes a path whose candidate median is within 3% of base,
+asks for a 5-round rerun (`--rounds 5`) between 3% and 5% lower, and fails
+beyond that.
+
+On 4 worker threads every fast path sits at the load generator's limit and
+`wasmtime serve` spreads about ±7% between runs, so a few percent of guest
+cost is invisible there. `ab1.sh` runs one custom-host worker on one CPU
+against 16 connections, so throughput is bound by the guest and host work
+per request; its spread is about ±3%:
+
+```sh
+OHA=/path/to/oha ./ab1.sh out/base out/cand 5 /users/12345 /cached /
+```
+
 ## Recorded runs
 
 `results/` holds the raw `measurements.csv` of each run in
@@ -54,6 +81,9 @@ run spread is about ±5%, so only treat larger moves as regressions.
 - `run14.csv`: async host vs sync host vs `wasmtime serve`, 5 paths
 - `run16.csv`: epoch interruption ablation, `/plain` and SSR `/`
 - `run17.csv`: ntex and Ruvel vs the custom host
+- `phase0-ab.csv`: round 3 vs Phase 0 (zero-cost features, router patch)
+- `phase1-4-ab-wasmtime.csv`: Phase 0 vs Phases 1–4, 5 rounds, 4 threads
+- `phase1-4-ab-1thread.csv`: the same pair through `ab1.sh` (3 + 5 rounds)
 
 The `/plain`, `/json`, `/users/12345` and `/cached` rows of every fast
 stack sit at about 390k req/s, which is also what the host does with no

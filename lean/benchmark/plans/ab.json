@@ -1,0 +1,118 @@
+[
+  {
+    "label": "base:custom-host",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "$BASE/lean-core.wasm"
+    ]
+  },
+  {
+    "label": "base:wasmtime-serve",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$WASMTIME",
+      "serve",
+      "-S",
+      "cli=y",
+      "-O",
+      "opt-level=2",
+      "-C",
+      "cache=y",
+      "--max-instance-reuse-count",
+      "20000",
+      "-S",
+      "http-outgoing-body-buffer-chunks=64",
+      "--allow-precompiled",
+      "--addr",
+      "{addr}",
+      "$BASE/lean.cwasm"
+    ]
+  },
+  {
+    "label": "candidate:custom-host",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached",
+      "/pkg/app.js",
+      "/nope"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "$CANDIDATE/lean-core.wasm"
+    ],
+    "expect": {
+      "/pkg/app.js": {
+        "contains": "Hello, World!",
+        "mime": "text/javascript"
+      },
+      "/nope": {
+        "status": 404,
+        "contains": "Not found"
+      }
+    }
+  },
+  {
+    "label": "candidate:wasmtime-serve",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached",
+      "/pkg/app.js",
+      "/nope"
+    ],
+    "command": [
+      "$WASMTIME",
+      "serve",
+      "-S",
+      "cli=y",
+      "-O",
+      "opt-level=2",
+      "-C",
+      "cache=y",
+      "--max-instance-reuse-count",
+      "20000",
+      "-S",
+      "http-outgoing-body-buffer-chunks=64",
+      "--allow-precompiled",
+      "--addr",
+      "{addr}",
+      "$CANDIDATE/lean.cwasm"
+    ],
+    "expect": {
+      "/pkg/app.js": {
+        "contains": "Hello, World!",
+        "mime": "text/javascript"
+      },
+      "/nope": {
+        "status": 404,
+        "contains": "Not found"
+      }
+    }
+  }
+]
