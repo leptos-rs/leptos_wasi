@@ -1,0 +1,105 @@
+[
+  {
+    "label": "ntex",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345"
+    ],
+    "command": [
+      "$BENCH_OUT/ntex-parity-benchmark",
+      "{addr}"
+    ]
+  },
+  {
+    "label": "ruvel",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345"
+    ],
+    "command": [
+      "$BENCH_OUT/ruvel-parity-benchmark",
+      "{addr}"
+    ]
+  },
+  {
+    "label": "custom-host",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "$BENCH_OUT/lean-core.wasm"
+    ]
+  },
+  {
+    "label": "custom-host-no-epoch",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "--no-epoch",
+      "$BENCH_OUT/lean-core.wasm"
+    ]
+  },
+  {
+    "label": "wasmtime-serve",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$WASMTIME",
+      "serve",
+      "-S",
+      "cli=y",
+      "-O",
+      "opt-level=2",
+      "-C",
+      "cache=y",
+      "--max-instance-reuse-count",
+      "20000",
+      "-S",
+      "http-outgoing-body-buffer-chunks=64",
+      "--allow-precompiled",
+      "--addr",
+      "{addr}",
+      "$BENCH_OUT/lean.cwasm"
+    ]
+  },
+  {
+    "label": "custom-host-static",
+    "paths": [
+      "/plain"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--static",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}"
+    ]
+  }
+]

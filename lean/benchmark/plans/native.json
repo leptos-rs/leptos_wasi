@@ -1,0 +1,63 @@
+[
+  {
+    "label": "ntex",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345"
+    ],
+    "command": [
+      "$BENCH_OUT/ntex-parity-benchmark",
+      "{addr}"
+    ]
+  },
+  {
+    "label": "ruvel",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345"
+    ],
+    "command": [
+      "$BENCH_OUT/ruvel-parity-benchmark",
+      "{addr}"
+    ]
+  },
+  {
+    "label": "custom-host",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "$BENCH_OUT/lean-core.wasm"
+    ]
+  },
+  {
+    "label": "custom-host-no-epoch",
+    "paths": [
+      "/plain",
+      "/json",
+      "/users/12345",
+      "/",
+      "/cached"
+    ],
+    "command": [
+      "$BENCH_OUT/lean-wasmtime-host",
+      "--threads",
+      "4",
+      "--addr",
+      "{addr}",
+      "--no-epoch",
+      "$BENCH_OUT/lean-core.wasm"
+    ]
+  }
+]
