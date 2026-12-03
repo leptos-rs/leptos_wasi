@@ -34,6 +34,74 @@ functions and resources.
 `insert_header`, `append_header` (for `set-cookie`) and `redirect`. On a
 streamed page they must run before the first flush.
 
+## Request handling
+
+- **Headers on demand.** `request_header(name)`, `request_headers()` and
+  `with_headers(f)` fetch the headers on first use, once per request.
+  `provide_parts()` puts `http::request::Parts` in context for every request
+  instead, at the cost of the header calls on every request.
+- **Body policy.** Bodies over `max_body` (default 16 MiB) are a 413, and an
+  invalid or conflicting `Content-Length` is a 400.
+  `body_timeout(d)` makes a body that has not fully arrived after `d` a 408;
+  it is off by default, because the host is the better place to bound slow
+  clients.
+- **`HEAD`** is answered as `GET` without a body.
+- **404.** The route table is discovered from the shell on the first page
+  request; a path no route matches gets the router fallback with 404.
+  `validate_routes()` discovers it at startup and reports duplicate routes and
+  `SsrMode::Static` routes, which this adapter does not serve.
+- **Form redirects.** A successful server function called by an HTML form
+  (`Accept: text/html`, a `Referer`, no `Location` of its own) answers 302 to
+  the referring path. Every redirect `Location` from a server function is
+  reduced to a same-origin path, or `/`.
+
+## Static assets
+
+`App::assets(prefix, assets)` serves `GET` and `HEAD` under `prefix`:
+
+- `Assets::embedded(&[(path, bytes)])`: compiled into the component, no host
+  calls.
+- `Assets::callback(f)`: `f` receives the normalized path.
+- `Assets::dir(root)`: read through `wasi:filesystem` from a preopened
+  directory.
+
+The path is percent-decoded once and normalized. Malformed escapes, encoded
+`/` or `\`, backslashes, control characters, absolute or drive paths, `.` and
+`..` segments, and double-encoded forms of any of these are a 400 before a
+source sees them. Responses carry `Content-Type`, `Content-Length` and
+`X-Content-Type-Options: nosniff`. `cache_control(value)` and, for embedded
+files, `revalidate()` (strong `ETag`, `If-None-Match` answered with 304) are
+opt-in. Requests outside the prefix pay nothing; for high asset volume a CDN
+or host file server is still the better place.
+
+`Assets::dir` needs a host that provides `wasi:filesystem` (`wasmtime serve
+--dir`). The custom host in `wasmtime-host/` does not; it serves directories
+itself with `--assets /prefix=dir`, before the guest is called.
+
+## Metadata (`meta` feature)
+
+`App::meta()` injects `leptos_meta` tags (`<Title>`, `<Meta>`, `<Link>`,
+`<Stylesheet>`, `<Html>` and `<Body>` attributes) into the page's `<head>`.
+The shell renders `<head>` and calls `provide_meta_context()`. Apps without
+the feature compile the same page path as before.
+
+## CSP nonce (`nonce` feature)
+
+`App::nonce()` provides a fresh `Nonce` to every rendered page, so
+`HydrationScripts` and `use_nonce()` mark inline and preload scripts.
+`App::csp(policy)` does the same and sends `Content-Security-Policy` with
+each `{nonce}` in `policy` replaced, for example
+`"script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'"`. Nonces are 16
+bytes from `rand`'s thread RNG (ChaCha12), which reseeds from
+`wasi:random` every 64 KiB, so one host call per 4096 pages. Pages in
+`cache_ssr` are replayed byte for byte and get no nonce or header.
+
+## Router redirects
+
+`<Redirect>` during SSR answers 302 with the resolved path. The hook is set
+once per process in `App::ssr`, through `set_default_server_redirect` in the
+patched router, instead of a context per request.
+
 ## Tests
 
 `cargo test -p leptos-wasi-lean` runs natively against a fake request and
@@ -42,10 +110,9 @@ bench guest under Wasmtime (`/sleep`, `/fetch`, `/slow`, `/old`, `/teapot`).
 
 ## Not implemented yet
 
-Streaming request bodies (they are read in full), `leptos_meta`, static
-files, and WASIp3. A future that waits on nothing the host knows about
-returns 500. Unmatched paths render the router fallback with status 200
-unless the fallback sets a status.
+Streaming request bodies (they are read in full) and WASIp3. A future that
+waits on nothing the host knows about returns 500. See `PLAN.md` for the
+remaining phases.
 
 ## Build and run
 

@@ -575,8 +575,11 @@ pub fn Redirect<P>(
     let path = path.to_string();
 
     // redirect on the server
-    if let Some(redirect_fn) = use_context::<ServerRedirectFunction>() {
-        (redirect_fn.f)(&resolve_path(
+    let redirect_fn = use_context::<ServerRedirectFunction>()
+        .map(|redirect_fn| redirect_fn.f)
+        .or_else(|| DEFAULT_SERVER_REDIRECT.get().cloned());
+    if let Some(redirect_fn) = redirect_fn {
+        redirect_fn(&resolve_path(
             "",
             &path,
             Some(&use_matched().get_untracked()),
@@ -624,6 +627,20 @@ pub fn provide_server_redirect(handler: impl Fn(&str) + Send + Sync + 'static) {
     provide_context(ServerRedirectFunction {
         f: Arc::new(handler),
     })
+}
+
+static DEFAULT_SERVER_REDIRECT: std::sync::OnceLock<
+    Arc<dyn Fn(&str) + Send + Sync>,
+> = std::sync::OnceLock::new();
+
+/// Sets, once per process, the server redirect used when no
+/// [`ServerRedirectFunction`] context is provided. Integrations that keep
+/// per-request response state outside the reactive tree use this to avoid
+/// providing a context on every request. Later calls are ignored.
+pub fn set_default_server_redirect(
+    handler: impl Fn(&str) + Send + Sync + 'static,
+) {
+    _ = DEFAULT_SERVER_REDIRECT.set(Arc::new(handler));
 }
 
 /// A visible indicator that the router is in the process of navigating

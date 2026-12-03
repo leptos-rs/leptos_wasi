@@ -1,20 +1,25 @@
 //! Every `wasi:http` call the adapter makes for the incoming request and
 //! its response lives in this file.
 
+use crate::request::{BodyPolicy, Refused};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use wasi::{
+    clocks::monotonic_clock,
     http::types::{
         ErrorCode, Fields, IncomingRequest, Method as WasiMethod, OutgoingBody,
         OutgoingResponse, ResponseOutparam,
     },
-    io::streams::{OutputStream, StreamError},
+    io::{
+        poll,
+        streams::{OutputStream, StreamError},
+    },
 };
 
 /// The parts of a request that cost a host call to read.
 pub trait Source {
     fn headers(&self) -> HeaderMap;
-    fn body(&self) -> Option<Bytes>;
+    fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused>;
 }
 
 pub fn method(request: &IncomingRequest) -> Method {
@@ -49,19 +54,45 @@ impl Source for IncomingRequest {
         headers
     }
 
-    fn body(&self) -> Option<Bytes> {
-        let body = self.consume().ok()?;
-        let stream = body.stream().ok()?;
+    fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused> {
+        let body = self.consume().map_err(|()| Refused::Failed)?;
+        let stream = body.stream().map_err(|()| Refused::Failed)?;
+        let deadline = policy.timeout.map(|timeout| {
+            let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+            monotonic_clock::now().saturating_add(nanos)
+        });
         let mut bytes = Vec::new();
         loop {
-            match stream.blocking_read(64 * 1024) {
-                Ok(chunk) => bytes.extend_from_slice(&chunk),
+            // Without a deadline one blocking read per chunk is cheapest.
+            let read = match deadline {
+                None => stream.blocking_read(64 * 1024),
+                Some(_) => stream.read(64 * 1024),
+            };
+            match read {
+                Ok(chunk) if chunk.is_empty() => {
+                    if let Some(deadline) = deadline {
+                        let ready = stream.subscribe();
+                        let timer =
+                            monotonic_clock::subscribe_instant(deadline);
+                        if !poll::poll(&[&ready, &timer]).contains(&0) {
+                            return Err(Refused::TimedOut);
+                        }
+                    }
+                }
+                Ok(chunk) => {
+                    if bytes.len() + chunk.len() > policy.max_bytes {
+                        return Err(Refused::TooLarge);
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
                 Err(StreamError::Closed) => break,
-                Err(StreamError::LastOperationFailed(_)) => return None,
+                Err(StreamError::LastOperationFailed(_)) => {
+                    return Err(Refused::Failed);
+                }
             }
         }
         drop(stream);
-        Some(bytes.into())
+        Ok(bytes.into())
     }
 }
 

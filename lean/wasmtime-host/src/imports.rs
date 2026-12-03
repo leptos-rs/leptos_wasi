@@ -138,12 +138,16 @@ pub struct Host {
     pub responded: bool,
     pub status: u16,
     pub response_headers: Vec<u8>,
+    /// The guest's `content-length`, sent only in answer to `HEAD`.
+    pub declared_length: Option<u64>,
     pub response_body: Vec<u8>,
     /// Set once a response head with `transfer-encoding: chunked` was sent.
     pub streaming: bool,
     /// The connection, lent to the store for the duration of one request so
     /// a response can be streamed while the guest waits on host I/O.
     pub writer: Option<OwnedWriteHalf>,
+    #[cfg(feature = "count-calls")]
+    pub calls: u32,
 }
 
 impl Host {
@@ -164,9 +168,12 @@ impl Host {
             responded: false,
             status: 500,
             response_headers: Vec::new(),
+            declared_length: None,
             response_body: Vec::new(),
             streaming: false,
             writer: None,
+            #[cfg(feature = "count-calls")]
+            calls: 0,
         }
     }
 
@@ -174,7 +181,12 @@ impl Host {
         let _ =
             write!(out, "HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
         out.extend_from_slice(&self.response_headers);
-        if chunked {
+        if self.method == b"HEAD" {
+            if let Some(length) = self.declared_length {
+                let _ = write!(out, "content-length: {length}\r\n");
+            }
+            out.extend_from_slice(b"\r\n");
+        } else if chunked {
             out.extend_from_slice(b"transfer-encoding: chunked\r\n\r\n");
         } else {
             let _ = write!(
@@ -513,18 +525,32 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
         |mut cx: Cx<'_>, list: u32, len: u32, ret: u32| -> Result<()> {
             let mut out = std::mem::take(&mut cx.data_mut().response_headers);
             out.clear();
+            let mut declared = None;
             for index in 0..len {
                 let entry = list + index * 16;
                 let (name, name_len) =
                     (r32(&mut cx, entry), r32(&mut cx, entry + 4));
                 let (value, value_len) =
                     (r32(&mut cx, entry + 8), r32(&mut cx, entry + 12));
-                out.extend_from_slice(slice(&mut cx, name, name_len)?);
+                let name = slice(&mut cx, name, name_len)?;
+                // The host owns message framing.
+                if name.eq_ignore_ascii_case(b"content-length") {
+                    declared =
+                        std::str::from_utf8(slice(&mut cx, value, value_len)?)
+                            .ok()
+                            .and_then(|value| value.trim().parse().ok());
+                    continue;
+                }
+                if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                    continue;
+                }
+                out.extend_from_slice(name);
                 out.extend_from_slice(b": ");
                 out.extend_from_slice(slice(&mut cx, value, value_len)?);
                 out.extend_from_slice(b"\r\n");
             }
             cx.data_mut().response_headers = out;
+            cx.data_mut().declared_length = declared;
             ok_handle(&mut cx, ret, RESPONSE_FIELDS);
             Ok(())
         },
@@ -577,6 +603,7 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
             if is_err != 0 {
                 host.status = 500;
                 host.response_headers.clear();
+                host.declared_length = None;
             }
         },
     )?;

@@ -7,6 +7,7 @@
 //! instance to the pool. A request that waits on host I/O suspends only
 //! its own instance; other requests on the thread keep running.
 
+mod assets;
 mod imports;
 
 use std::cell::RefCell;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use assets::Assets;
 use imports::{Host, INCOMING_REQUEST, RESPONSE_OUTPARAM, write_chunk};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,6 +45,8 @@ struct Options {
     pooling: bool,
     epoch: bool,
     static_mode: bool,
+    assets: Vec<String>,
+    assets_cache_control: Option<String>,
     module: Option<String>,
 }
 
@@ -59,6 +63,8 @@ impl Options {
             pooling: true,
             epoch: true,
             static_mode: false,
+            assets: Vec::new(),
+            assets_cache_control: None,
             module: None,
         };
         let mut args = std::env::args().skip(1);
@@ -86,6 +92,10 @@ impl Options {
                 "--no-pooling" => options.pooling = false,
                 "--no-epoch" => options.epoch = false,
                 "--static" => options.static_mode = true,
+                "--assets" => options.assets.push(value()?),
+                "--assets-cache-control" => {
+                    options.assets_cache_control = Some(value()?)
+                }
                 path if options.module.is_none() && !path.starts_with("--") => {
                     options.module = Some(path.to_owned());
                 }
@@ -107,6 +117,7 @@ struct Pool {
     engine: Engine,
     pre: Option<InstancePre<Host>>,
     options: Options,
+    assets: Assets,
     client: reqwest::Client,
     idle: RefCell<Vec<Guest>>,
     slots: Semaphore,
@@ -120,6 +131,13 @@ impl Pool {
         let mut store =
             Store::new(&self.engine, Host::new(limits, self.client.clone()));
         store.limiter(|host| &mut host.limits);
+        #[cfg(feature = "count-calls")]
+        store.call_hook(|mut cx, hook| {
+            if matches!(hook, wasmtime::CallHook::CallingHost) {
+                cx.data_mut().calls += 1;
+            }
+            Ok(())
+        });
         if self.options.epoch {
             store.epoch_deadline_trap();
             store.set_epoch_deadline(u64::MAX / 2);
@@ -149,6 +167,17 @@ impl Pool {
         out: &mut Vec<u8>,
     ) -> Option<OwnedWriteHalf> {
         out.clear();
+        if !self.assets.is_empty()
+            && self.assets.respond(
+                request.method,
+                request.target,
+                request.headers,
+                out,
+            )
+        {
+            writer.write_all(out).await.ok()?;
+            return Some(writer);
+        }
         let Some(pre) = &self.pre else {
             out.extend_from_slice(
                 b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 13\r\n\r\nHello, World!",
@@ -183,9 +212,14 @@ impl Pool {
         host.status = 500;
         host.streaming = false;
         host.response_headers.clear();
+        host.declared_length = None;
         host.response_body.clear();
         host.writer = Some(writer);
         host.target_at = None;
+        #[cfg(feature = "count-calls")]
+        {
+            host.calls = 0;
+        }
         if let Err(error) = preload_target(&mut guest.store).await {
             eprintln!("guest trapped: {error:?}");
             let writer = guest.store.data_mut().writer.take()?;
@@ -205,6 +239,13 @@ impl Pool {
             guest.store.set_epoch_deadline(u64::MAX / 2);
         }
         let host = guest.store.data_mut();
+        #[cfg(feature = "count-calls")]
+        eprintln!(
+            "host-calls {} {} {}",
+            String::from_utf8_lossy(&host.method),
+            String::from_utf8_lossy(request.target),
+            host.calls
+        );
         let mut writer = host.writer.take()?;
         let failure = match outcome {
             Ok(Ok(())) if host.responded => None,
@@ -414,6 +455,7 @@ fn worker(
     engine: Engine,
     pre: Option<InstancePre<Host>>,
     options: Options,
+    assets: Assets,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -430,6 +472,7 @@ fn worker(
             pre,
             slots: Semaphore::new(options.instances_per_thread),
             options,
+            assets,
             client,
             idle: RefCell::new(Vec::new()),
         });
@@ -481,12 +524,18 @@ fn main() -> Result<()> {
             }
         });
     }
+    let assets =
+        Assets::load(&options.assets, options.assets_cache_control.clone())?;
     let options = Arc::new(options);
     let workers: Vec<_> = (0..options.threads)
         .map(|_| {
-            let (engine, pre, options) =
-                (engine.clone(), pre.clone(), (*options).clone());
-            std::thread::spawn(move || worker(engine, pre, options))
+            let (engine, pre, options, assets) = (
+                engine.clone(),
+                pre.clone(),
+                (*options).clone(),
+                assets.clone(),
+            );
+            std::thread::spawn(move || worker(engine, pre, options, assets))
         })
         .collect();
     for worker in workers {

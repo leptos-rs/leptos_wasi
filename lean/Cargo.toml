@@ -14,9 +14,16 @@ http = "1"
 http-body-util = "0.1"
 leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
 leptos_router = { version = "=0.8.17", features = ["ssr"] }
+leptos_meta = { version = "0.8", features = ["ssr"], optional = true }
 server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
 wasi = "=0.14.7"
+
+[features]
+# `App::meta`: leptos_meta tags injected into `<head>`.
+meta = ["dep:leptos_meta"]
+# `App::nonce` and `App::csp`: a per-page CSP nonce.
+nonce = ["leptos/nonce"]
 
 [workspace]
 members = [".", "bench"]

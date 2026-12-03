@@ -3,13 +3,15 @@
 
 use super::*;
 use futures::stream;
+use io::Source;
 use leptos_router::{
-    components::{A, Outlet, ParentRoute, Route, Router, Routes},
+    components::{A, Outlet, ParentRoute, Redirect, Route, Router, Routes},
     hooks::{use_matched, use_params_map, use_query_map},
     path,
 };
+use request::{BodyPolicy, Refused};
 use server_fn::codec::{GetUrl, PostUrl};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 struct Fake {
     headers: HeaderMap,
@@ -19,18 +21,18 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(body: &'static str) -> Self {
+    fn new(body: &'static str) -> Rc<Self> {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/x-www-form-urlencoded"),
         );
-        Self {
+        Rc::new(Self {
             headers,
             body,
             header_reads: Cell::new(0),
             body_reads: Cell::new(0),
-        }
+        })
     }
 }
 
@@ -39,9 +41,12 @@ impl Source for Fake {
         self.header_reads.set(self.header_reads.get() + 1);
         self.headers.clone()
     }
-    fn body(&self) -> Option<Bytes> {
+    fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused> {
         self.body_reads.set(self.body_reads.get() + 1);
-        Some(Bytes::from_static(self.body.as_bytes()))
+        if self.body.len() > policy.max_bytes {
+            return Err(Refused::TooLarge);
+        }
+        Ok(Bytes::from_static(self.body.as_bytes()))
     }
 }
 
@@ -168,6 +173,7 @@ fn shell() -> impl IntoView {
                 <Route path=path!("") view=|| view! { <h1>"home"</h1> } />
                 <Route path=path!("teapot") view=Teapot />
                 <Route path=path!("old") view=Old />
+                <Route path=path!("gone") view=|| view! { <Redirect path="/teapot" /> } />
                 <ParentRoute path=path!("teams/:team") view=Team>
                     <Route path=path!("members/:id") view=Member />
                 </ParentRoute>
@@ -189,13 +195,27 @@ fn app() -> App {
         .ssr(shell)
 }
 
-fn call(app: &App, method: Method, target: &str, request: &Fake) -> Recorded {
+fn call(
+    app: &App,
+    method: Method,
+    target: &str,
+    request: &Rc<Fake>,
+) -> Recorded {
     let mut out = Recorded::default();
-    match app.respond(request, target, method) {
-        Some((reply, scope)) => deliver(reply, scope, &mut out),
-        None => deliver(internal_error(), None, &mut out),
+    request::begin(Held::Fake(request.clone()));
+    let head = method == Method::HEAD;
+    let answer = app.respond(target, method);
+    let sink: &mut dyn Output = if head {
+        &mut HeadOnly(&mut out)
+    } else {
+        &mut out
+    };
+    match answer {
+        Some((reply, scope)) => deliver(reply, scope, sink),
+        None => deliver(internal_error(), None, sink),
     }
     exec::reset();
+    drop(request::end());
     assert!(out.ended, "response was not finished");
     out
 }
@@ -294,6 +314,13 @@ fn component_redirects() {
 }
 
 #[test]
+fn router_redirect_component_redirects() {
+    let out = get(&app(), "/gone");
+    assert_eq!(out.status(), StatusCode::FOUND);
+    assert_eq!(out.header(header::LOCATION), ["/teapot"]);
+}
+
+#[test]
 fn server_fn_redirects_and_sets_cookie() {
     let out = get(&app(), "/login");
     assert_eq!(out.status(), StatusCode::FOUND);
@@ -322,7 +349,8 @@ fn cached_page_is_rendered_once() {
     assert_eq!(RENDERS.get(), 1);
     get(&app, "/other");
     get(&app, "/other");
-    assert_eq!(RENDERS.get(), 3);
+    // One more render discovers the route table, once per instance.
+    assert_eq!(RENDERS.get(), 4);
 }
 
 #[test]
@@ -386,6 +414,209 @@ fn stream_is_flushed_when_it_has_to_wait() {
         .collect();
     assert_eq!(writes, ["early", "late"]);
     assert!(out.0.ended);
+}
+
+#[test]
+fn oversized_body_is_a_413_before_the_server_fn_runs() {
+    let request = Fake::new("word=pingpongpingpong");
+    let out = call(&app().max_body(4), Method::POST, "/echo", &request);
+    assert_eq!(out.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[test]
+fn head_sends_the_get_head_without_a_body() {
+    let app = app();
+    let get = get(&app, "/hello");
+    let head = call(&app, Method::HEAD, "/hello", &Fake::new(""));
+    assert_eq!(head.status(), get.status());
+    assert_eq!(
+        head.header(header::CONTENT_TYPE),
+        get.header(header::CONTENT_TYPE)
+    );
+    assert!(head.writes.is_empty());
+    let page = call(&app, Method::HEAD, "/", &Fake::new(""));
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(page.writes.is_empty());
+}
+
+#[test]
+fn unmatched_page_is_a_404_with_the_fallback() {
+    let app = app();
+    let out = get(&app, "/missing");
+    assert_eq!(out.status(), StatusCode::NOT_FOUND);
+    assert!(out.text().contains("Not found"));
+    assert_eq!(get(&app, "/teams/red/members/7").status(), StatusCode::OK);
+}
+
+#[test]
+fn shell_without_router_answers_every_path() {
+    let app = App::new().ssr(|| view! { <p>"flat"</p> });
+    assert_eq!(get(&app, "/anything").status(), StatusCode::OK);
+}
+
+#[test]
+fn routes_validate() {
+    assert!(app().validate_routes().is_ok());
+}
+
+#[test]
+fn page_request_reads_no_headers() {
+    let request = Fake::new("");
+    call(&app(), Method::GET, "/", &request);
+    assert_eq!(request.header_reads.get(), 0);
+    assert_eq!(request.body_reads.get(), 0);
+}
+
+#[test]
+fn request_header_is_fetched_once_and_only_when_asked() {
+    #[server(input = GetUrl, prefix = "", endpoint = "kind")]
+    async fn kind() -> Result<String, ServerFnError> {
+        let first = request_header(header::CONTENT_TYPE);
+        let again = request_header(header::CONTENT_TYPE);
+        assert_eq!(first, again);
+        Ok(first
+            .map(|v| v.to_str().unwrap_or_default().to_owned())
+            .unwrap_or_default())
+    }
+    let app = App::new().server_fn::<Kind>();
+    let request = Fake::new("");
+    let out = call(&app, Method::GET, "/kind", &request);
+    assert_eq!(out.text(), "\"application/x-www-form-urlencoded\"");
+    assert_eq!(request.header_reads.get(), 1);
+}
+
+#[test]
+fn provided_parts_carry_method_uri_and_headers() {
+    #[server(input = GetUrl, prefix = "", endpoint = "parts")]
+    async fn parts() -> Result<String, ServerFnError> {
+        let parts = use_context::<http::request::Parts>()
+            .ok_or_else(|| ServerFnError::new("no parts"))?;
+        Ok(format!(
+            "{} {} {}",
+            parts.method,
+            parts.uri,
+            parts.headers.len()
+        ))
+    }
+    let app = App::new().server_fn::<Parts>().provide_parts();
+    let out = call(&app, Method::GET, "/parts?x=1", &Fake::new(""));
+    assert_eq!(out.text(), "\"GET /parts?x=1 1\"");
+}
+
+#[test]
+fn assets_are_served_under_their_prefix_only() {
+    let app = app().assets(
+        "/pkg",
+        Assets::embedded(&[
+            ("app.js", b"console.log(1)"),
+            ("app.wasm", b"\0asm"),
+        ]),
+    );
+    let request = Fake::new("");
+    let out = call(&app, Method::GET, "/pkg/app.js", &request);
+    assert_eq!(out.status(), StatusCode::OK);
+    assert_eq!(out.text(), "console.log(1)");
+    assert_eq!(
+        out.header(header::CONTENT_TYPE),
+        ["text/javascript; charset=utf-8"]
+    );
+    assert_eq!(out.header(header::X_CONTENT_TYPE_OPTIONS), ["nosniff"]);
+    assert_eq!(request.header_reads.get(), 0);
+    let head = call(&app, Method::HEAD, "/pkg/app.wasm", &Fake::new(""));
+    assert_eq!(head.header(header::CONTENT_LENGTH), ["4"]);
+    assert!(head.writes.is_empty());
+    assert_eq!(
+        get(&app, "/pkg/%2e%2e/secret").status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(get(&app, "/pkg/missing.js").status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        call(&app, Method::POST, "/pkg/app.js", &Fake::new("")).status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // `/pkgx` is not under `/pkg`.
+    assert_eq!(get(&app, "/pkgx/app.js").status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/").status(), StatusCode::OK);
+}
+
+#[test]
+fn asset_revalidation_answers_304() {
+    let app = App::new().assets(
+        "/pkg",
+        Assets::embedded(&[("a.css", b"body{}")]).revalidate(),
+    );
+    let first = get(&app, "/pkg/a.css");
+    let etag = HeaderValue::from_str(&first.header(header::ETAG)[0]).unwrap();
+    let mut fake = Rc::try_unwrap(Fake::new("")).ok().unwrap();
+    fake.headers.insert(header::IF_NONE_MATCH, etag);
+    let out = call(&app, Method::GET, "/pkg/a.css", &Rc::new(fake));
+    assert_eq!(out.status(), StatusCode::NOT_MODIFIED);
+    assert!(out.text().is_empty());
+}
+
+#[cfg(feature = "meta")]
+#[test]
+fn meta_tags_are_injected_into_head() {
+    use leptos_meta::{Meta, Stylesheet, Title, provide_meta_context};
+    let app = App::new().meta().ssr(|| {
+        provide_meta_context();
+        view! {
+            <html>
+                <head><meta charset="utf-8" /></head>
+                <body>
+                    <Title text="Hello" />
+                    <Meta name="description" content="lean" />
+                    <Stylesheet href="/pkg/app.css" />
+                    <p>"body"</p>
+                </body>
+            </html>
+        }
+    });
+    let request = Fake::new("");
+    let out = call(&app, Method::GET, "/", &request);
+    let text = out.text();
+    let head = &text[..text.find("</head>").expect("head")];
+    assert!(head.contains("<title>Hello</title>"), "{text}");
+    assert!(head.contains("name=\"description\""), "{text}");
+    assert!(head.contains("href=\"/pkg/app.css\""), "{text}");
+    assert!(text.contains("<p>body</p>"), "{text}");
+    assert_eq!(
+        out.writes.len(),
+        1,
+        "a ready page still goes out in one write"
+    );
+    assert_eq!(request.header_reads.get(), 0);
+}
+
+#[cfg(feature = "nonce")]
+#[test]
+fn csp_header_carries_the_page_nonce() {
+    let app = App::new()
+        .csp("script-src 'self' 'nonce-{nonce}'")
+        .cache_ssr(&["/static"])
+        .ssr(|| {
+            let nonce = leptos::nonce::use_nonce().map(|n| n.to_string());
+            view! { <script nonce=nonce.clone()>"1"</script><p>{nonce}</p> }
+        });
+    let first = get(&app, "/");
+    let policy = first.header(header::CONTENT_SECURITY_POLICY);
+    assert_eq!(policy.len(), 1);
+    let nonce = policy[0]
+        .strip_prefix("script-src 'self' 'nonce-")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .expect("policy")
+        .to_owned();
+    assert!(nonce.len() >= 22, "{nonce}");
+    assert!(
+        first.text().contains(&format!("nonce=\"{nonce}\"")),
+        "{}",
+        first.text()
+    );
+    let second = get(&app, "/");
+    assert_ne!(second.header(header::CONTENT_SECURITY_POLICY), policy);
+    let cached = get(&app, "/static");
+    assert!(cached.header(header::CONTENT_SECURITY_POLICY).is_empty());
+    assert!(!cached.text().contains("nonce="), "{}", cached.text());
 }
 
 /// Not a test: prints native time per uncached SSR request.

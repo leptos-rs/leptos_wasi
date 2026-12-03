@@ -13,6 +13,11 @@ socket2 = { version = "0.5", features = ["all"] }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }
 wasmtime = { version = "=50.0.0", default-features = false, features = ["anyhow", "async", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
 
+[features]
+# Counts guest-to-host calls per request and logs them to stderr.
+# Off in benchmark builds: the call hook costs a check on every import.
+count-calls = ["wasmtime/call-hook"]
+
 [profile.release]
 opt-level = 3
 lto = "fat"

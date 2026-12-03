@@ -14,9 +14,21 @@
 //! [`host`]) costs one `poll` per wait, and whatever body has been produced
 //! by then is flushed first, so slow responses stream.
 
+mod assets;
 mod exec;
+mod forms;
 pub mod host;
 mod io;
+mod request;
+mod routes;
+
+pub use assets::{
+    Assets, PathError, content_type, normalize as normalize_asset_path,
+};
+pub use request::{
+    BodyPolicy, Refused, request_header, request_headers, with_headers,
+};
+pub use routes::{Mode, RouteError};
 
 use axum::body::Body as AxumBody;
 use bytes::Bytes;
@@ -25,15 +37,18 @@ use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
     header,
 };
-use io::{Sink, Source};
+use io::Sink;
 use leptos::prelude::*;
 use leptos_router::location::RequestUrl;
+use request::Held;
+use routes::Table;
 use server_fn::{ServerFn, axum::AxumServerFnBackend};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     future::{Future, ready},
     pin::Pin,
+    time::Duration,
 };
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
@@ -196,9 +211,17 @@ pub enum RequestHeaders {
 pub struct App {
     server_fns: HashMap<(&'static str, Method), ServerFnHandler>,
     prefixes: Vec<(&'static str, RawHandler)>,
+    assets: Vec<(&'static str, Assets)>,
     shell: Option<Box<dyn Fn() -> AnyView>>,
     headers: RequestHeaders,
+    parts: bool,
+    body: BodyPolicy,
+    #[cfg(feature = "meta")]
+    meta: bool,
+    #[cfg(feature = "nonce")]
+    nonce: Option<Option<&'static str>>,
     cached: RefCell<Vec<(&'static str, Option<Bytes>)>>,
+    routes: OnceCell<Option<Table>>,
 }
 
 impl Default for App {
@@ -213,15 +236,102 @@ impl App {
         Self {
             server_fns: HashMap::new(),
             prefixes: Vec::new(),
+            assets: Vec::new(),
             shell: None,
             headers: RequestHeaders::WithBody,
+            parts: false,
+            body: BodyPolicy::default(),
+            #[cfg(feature = "meta")]
+            meta: false,
+            #[cfg(feature = "nonce")]
+            nonce: None,
             cached: RefCell::new(Vec::new()),
+            routes: OnceCell::new(),
         }
     }
 
     pub fn request_headers(mut self, mode: RequestHeaders) -> Self {
         self.headers = mode;
         self
+    }
+
+    /// Provides `http::request::Parts` (with headers) to every server
+    /// function and page, for code written against other integrations.
+    /// Costs the header host calls on every request; prefer
+    /// [`request_header`], which fetches headers only when called.
+    pub fn provide_parts(mut self) -> Self {
+        self.parts = true;
+        self
+    }
+
+    /// Injects `leptos_meta` tags (`<Title>`, `<Meta>`, `<Stylesheet>`,
+    /// `<Link>`, `<Html>` and `<Body>` attributes) into every page. The shell
+    /// must render `<head>`; call `provide_meta_context()` in it. Pages are
+    /// then delivered after one extra executor tick, with no extra host call.
+    #[cfg(feature = "meta")]
+    pub fn meta(mut self) -> Self {
+        self.meta = true;
+        self
+    }
+
+    /// Provides a fresh `leptos::nonce::Nonce` to every rendered page, for
+    /// `HydrationScripts` and `use_nonce()`. Nonces come from `rand`'s
+    /// thread RNG, which reseeds from the host once per 4096 nonces.
+    /// Pages in [`App::cache_ssr`] get no nonce: a replayed nonce is useless.
+    #[cfg(feature = "nonce")]
+    pub fn nonce(mut self) -> Self {
+        self.nonce.get_or_insert(None);
+        self
+    }
+
+    /// Like [`App::nonce`], and sends `Content-Security-Policy: policy` with
+    /// every `{nonce}` in `policy` replaced by the page's nonce, for example
+    /// `"script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'"`.
+    #[cfg(feature = "nonce")]
+    pub fn csp(mut self, policy: &'static str) -> Self {
+        self.nonce = Some(Some(policy));
+        self
+    }
+
+    /// Refuses request bodies larger than `bytes` with 413
+    /// (default 16 MiB).
+    pub fn max_body(mut self, bytes: usize) -> Self {
+        self.body.max_bytes = bytes;
+        self
+    }
+
+    /// Refuses with 408 a request body that has not fully arrived after
+    /// `timeout`. Off by default: the host is the better place to bound a
+    /// slow client, so treat this as defense in depth.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body.timeout = Some(timeout);
+        self
+    }
+
+    /// Discovers the route table now and reports routes it cannot serve.
+    /// Without this, the table is discovered on the first page request and
+    /// unsupported routes are skipped (they answer 404).
+    pub fn validate_routes(self) -> Result<Self, Vec<RouteError>> {
+        let errors = self
+            .route_table()
+            .map(|table| table.errors().to_vec())
+            .unwrap_or_default();
+        if errors.is_empty() {
+            Ok(self)
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn route_table(&self) -> Option<&Table> {
+        self.routes
+            .get_or_init(|| {
+                let table = self.shell.as_deref().and_then(Table::discover);
+                // Discovery runs the shell; what it set is not a response.
+                ResponseOptions::clear();
+                table
+            })
+            .as_ref()
     }
 
     /// Registers a `#[server]` function at its own path and method.
@@ -263,12 +373,24 @@ impl App {
         self
     }
 
+    /// Serves `GET` and `HEAD` under `prefix` (for example `/pkg`) from
+    /// `assets`. Requests outside the prefix pay nothing for it.
+    pub fn assets(mut self, prefix: &'static str, assets: Assets) -> Self {
+        self.assets.push((prefix.trim_end_matches('/'), assets));
+        self
+    }
+
     /// Renders every other `GET` with this Leptos shell.
     pub fn ssr<V: IntoView + 'static>(
         mut self,
         shell: impl Fn() -> V + 'static,
     ) -> Self {
         self.shell = Some(Box::new(move || shell().into_any()));
+        // `<Redirect>` writes this request's response options, which live
+        // outside the reactive tree, so one process-wide hook serves all.
+        leptos_router::components::set_default_server_redirect(|path| {
+            use_response().redirect(path)
+        });
         self
     }
 
@@ -287,42 +409,80 @@ impl App {
     pub fn handle(&self, request: IncomingRequest, out: ResponseOutparam) {
         let target = request.path_with_query().unwrap_or_default();
         let method = io::method(&request);
-        let answer = self.respond(&request, &target, method);
-        drop(request);
+        request::begin(Held::Wasi(request));
+        let head = method == Method::HEAD;
+        let answer = self.respond(&target, method);
         let mut sink = Sink::new(out);
+        let out: &mut dyn Output = if head {
+            &mut HeadOnly(&mut sink)
+        } else {
+            &mut sink
+        };
         match answer {
-            Some((reply, scope)) => deliver(reply, scope, &mut sink),
-            None => deliver(internal_error(), None, &mut sink),
+            Some((reply, scope)) => deliver(reply, scope, out),
+            None => deliver(internal_error(), None, out),
         }
         exec::reset();
+        drop(request::end());
+    }
+
+    fn parts(
+        &self,
+        target: &str,
+        method: &Method,
+    ) -> Option<http::request::Parts> {
+        let (mut parts, ()) = Request::builder()
+            .method(method.clone())
+            .uri(target)
+            .body(())
+            .ok()?
+            .into_parts();
+        parts.headers = request_headers();
+        Some(parts)
     }
 
     fn respond(
         &self,
-        request: &dyn Source,
         target: &str,
         method: Method,
     ) -> Option<(Reply, Option<Scope>)> {
         ResponseOptions::clear();
         let path = target.split('?').next().unwrap_or_default();
-        if let Some(handler) =
-            self.server_fns.get(&(path, method.clone())).copied()
-        {
-            let has_body = !matches!(method, Method::GET | Method::HEAD);
-            let mut req = Request::new(if has_body {
-                AxumBody::from(request.body()?)
-            } else {
+        let get = matches!(method, Method::GET | Method::HEAD);
+        let route = if method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
+        if let Some(handler) = self.server_fns.get(&(path, route)).copied() {
+            let body = if get {
                 AxumBody::empty()
-            });
-            if has_body || self.headers == RequestHeaders::Always {
-                *req.headers_mut() = request.headers();
+            } else {
+                match request::read_body(self.body) {
+                    Ok(bytes) => AxumBody::from(bytes),
+                    Err(refused) => return Some((refusal(refused), None)),
+                }
+            };
+            let mut req = Request::new(body);
+            if !get || self.headers == RequestHeaders::Always || self.parts {
+                *req.headers_mut() = request_headers();
             }
             *req.uri_mut() = target.parse().ok()?;
+            let parts =
+                self.parts.then(|| self.parts(target, &method)).flatten();
             *req.method_mut() = method;
             let scope = Scope::new();
+            if let Some(parts) = parts {
+                scope.owner.with(|| provide_context(parts));
+            }
             let response =
                 exec::drive(Some(&scope.owner), handler(req), || {})?;
-            let (parts, body) = response.into_parts();
+            let (mut parts, body) = response.into_parts();
+            if request::headers_loaded() {
+                with_headers(|headers| {
+                    forms::apply(&mut parts.status, &mut parts.headers, headers)
+                });
+            }
             let mut chunks = body.into_data_stream();
             // A body that is one ready chunk needs no stream at all.
             let mut ready_chunks = Vec::new();
@@ -350,10 +510,17 @@ impl App {
             };
             return Some((reply, Some(scope)));
         }
-        if method != Method::GET {
+        if !get {
             let reply = Reply::text("Method not allowed")
                 .with_status(StatusCode::METHOD_NOT_ALLOWED);
             return Some((reply, None));
+        }
+        for (prefix, assets) in &self.assets {
+            if let Some(rest) = path.strip_prefix(prefix)
+                && let Some(rest) = rest.strip_prefix('/')
+            {
+                return Some((assets.serve(rest), None));
+            }
         }
         for (prefix, handler) in &self.prefixes {
             if let Some(rest) = path.strip_prefix(prefix) {
@@ -373,19 +540,65 @@ impl App {
             ));
         }
         let shell = self.shell.as_ref()?;
+        let unmatched = slot.is_none()
+            && self
+                .route_table()
+                .is_some_and(|table| table.find(path).is_none());
+        let status = if unmatched {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        };
+        let parts = self.parts.then(|| self.parts(target, &method)).flatten();
         let scope = Scope::new();
-        let mut html = scope.owner.with(|| {
+        #[cfg(feature = "nonce")]
+        let mut policy = None;
+        let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
+            #[cfg(feature = "nonce")]
+            if let (Some(template), None) = (self.nonce, slot) {
+                let nonce = leptos::nonce::Nonce::new();
+                policy = template.and_then(|template| {
+                    HeaderValue::from_str(&template.replace("{nonce}", &nonce))
+                        .ok()
+                });
+                provide_context(nonce);
+            }
+            if let Some(parts) = parts {
+                provide_context(parts);
+            }
+            #[cfg(feature = "meta")]
+            if self.meta {
+                let (meta, output) = leptos_meta::ServerMetaContext::new();
+                provide_context(meta);
+                let page = shell().to_html_stream_in_order();
+                return futures::future::Either::Right(
+                    futures::stream::once(output.inject_meta_context(page))
+                        .flatten(),
+                );
+            }
+            #[cfg(feature = "meta")]
+            return futures::future::Either::Left(
+                shell().to_html_stream_in_order(),
+            );
+            #[cfg(not(feature = "meta"))]
             shell().to_html_stream_in_order()
         });
         let Some(slot) = slot else {
-            let mut reply = Reply::new(StatusCode::OK, HTML, Bytes::new());
+            let mut reply = Reply::new(status, HTML, Bytes::new());
+            #[cfg(feature = "nonce")]
+            if let Some(policy) = policy {
+                reply
+                    .headers
+                    .insert(header::CONTENT_SECURITY_POLICY, policy);
+            }
             reply.body = Body::Stream(Box::pin(html.map(Bytes::from)));
             return Some((reply, Some(scope)));
         };
         let page = exec::drive(
             Some(&scope.owner),
             async {
+                let mut html = std::pin::pin!(html);
                 let mut page = String::new();
                 while let Some(chunk) = html.next().await {
                     page.push_str(&chunk);
@@ -402,6 +615,32 @@ impl App {
 
 fn internal_error() -> Reply {
     Reply::text("Internal error").with_status(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn refusal(refused: Refused) -> Reply {
+    let message = match refused {
+        Refused::BadLength => "Invalid Content-Length",
+        Refused::TooLarge => "Request body too large",
+        Refused::TimedOut => "Request body timed out",
+        Refused::Failed => "Request body could not be read",
+    };
+    Reply::text(message).with_status(refused.status())
+}
+
+/// Answers `HEAD`: the head of the `GET` response, without its body.
+struct HeadOnly<'a>(&'a mut dyn Output);
+
+impl Output for HeadOnly<'_> {
+    fn started(&self) -> bool {
+        self.0.started()
+    }
+    fn start(&mut self, status: StatusCode, headers: &HeaderMap) {
+        self.0.start(status, headers);
+    }
+    fn write(&mut self, _: &[u8]) {}
+    fn end(&mut self) {
+        self.0.end();
+    }
 }
 
 /// Where a reply's head and body go.

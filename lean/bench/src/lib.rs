@@ -6,7 +6,8 @@ use leptos_router::{
     path,
 };
 use leptos_wasi_lean::{
-    App as Lean, IncomingRequest, Reply, ResponseOutparam, host, use_response,
+    App as Lean, Assets, IncomingRequest, Reply, ResponseOutparam, host,
+    use_response,
 };
 use serde::{Deserialize, Serialize};
 use server_fn::{
@@ -144,7 +145,17 @@ thread_local! {
         .server_fn::<Json>()
         .server_fn::<Sleep>()
         .server_fn::<Fetch>()
-        .get("/users", |id| (!id.is_empty() && !id.contains('/')).then(|| Reply::text(id.to_owned())))
+        .get("/users", |id| {
+            (!id.is_empty() && !id.contains('/'))
+                .then(|| Reply::text(id.to_owned()))
+        })
+        .assets(
+            "/pkg",
+            Assets::embedded(&[(
+                "app.js",
+                b"console.log(\"Hello, World!\");\n",
+            )]),
+        )
         .cache_ssr(&["/cached"])
         .ssr(shell);
 }
