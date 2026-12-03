@@ -891,8 +891,10 @@ dependencies = [
  "http",
  "leptos",
  "leptos-wasi-runtime",
+ "leptos_router",
  "serde",
  "server_fn",
+ "wasi",
  "wasip3",
 ]
 
@@ -921,6 +923,7 @@ dependencies = [
  "tachys",
  "thiserror 2.0.21",
  "throw_error",
+ "wasi",
  "wasip3",
 ]
 
@@ -2064,6 +2067,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasi"
+version = "0.14.7+wasi-0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "883478de20367e224c0090af9cf5f9fa85bed63a95c1abf3afc5c083ebc06e8c"
+dependencies = [
+ "wasip2",
+]
+
+[[package]]
 name = "wasip2"
 version = "1.0.4+wasi-0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2223,6 +2235,9 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+dependencies = [
+ "bitflags",
+]
 
 [[package]]
 name = "wit-bindgen"

@@ -1,6 +1,61 @@
 # Leptos WASI and Spin: matched HTTP benchmark
 
-## Results
+## Corrected oha benchmark
+
+The original `wrk`/final-WASIp3 results below are **superseded**. They did not test the documented Preview 2 setup. The short follow-up below also shows why the Spin results cannot be interpreted as guest execution times.
+
+### Reproduction of the maintained example
+
+From `examples/axum-vs-wasi`, with Wasmtime 50.0.0 and oha 1.17.0 on PATH:
+
+```sh
+LOADGEN=oha RUNS=3 DURATION=15 WARMUP=25 CONCURRENCY_LIST=20,64 \
+  SERVER_CPUS=0-3 LOADGEN_CPUS=4-7 make compare
+```
+
+The example uses Preview 2, its original fixture, and Wasmtime instance reuse 128, not the tuned parity fixture. Its `WARMUP=25` means 25 serial requests per probe, not 25 seconds as in the parity runner. All 60 timed runs returned only HTTP 200 with no oha errors. Medians (requests/s):
+
+| Connections | Wasmtime SSR `/` | Wasmtime `/api/get_test` | Axum SSR `/` | Axum `/api/get_test` |
+|---:|---:|---:|---:|---:|
+| 20 | 29,685 | 49,587 | 58,406 | 208,750 |
+| 64 | 31,036 | 53,379 | 60,426 | 214,550 |
+
+The comparison ran successfully but did not reproduce the exact historical throughput (37–39k SSR, 64–69k `get_test`). The example reports the historical library at `6d7d7f8`; this checkout uses `71816db2910c102bb47c061c2858b2a3bdcdc5a9`. The historical record specifies 8 vCPUs, not their model. No CPU quota was present here. This is not an isolated revision or hardware comparison. See [reference-reproduction.csv](reference-reproduction.csv).
+
+### Build and socket pilot
+
+Single 5-second timed run per setting with 64 connections and a 2-second warmup, all HTTP 200. This is directional, not a statistically resolved ranking. See [reference-pilot.csv](reference-pilot.csv) for p99 and RSS.
+
+| Plaintext setting | Requests/s | p50 (ms) |
+|---|---:|---:|
+| Wasmtime P2 release, reuse 128 | 55,422 | 1.110 |
+| Wasmtime P2 release, reuse 20,000 + 64 body chunks | 59,757 | 1.054 |
+| Wasmtime P2 optimized profile, tuned | 70,073 | 0.891 |
+| Wasmtime P2 optimized profile, tuned and precompiled | 70,619 | 0.903 |
+| Wasmtime P2 optimized profile, tuned with Binaryen | 67,625 | 0.935 |
+| Wasmtime final P3 optimized profile, reuse 128 / 16 concurrent | 31,591 | 2.014 |
+| Spin P2 stock, optimized profile | 10,969 | 5.723 |
+| Spin P2 with local TCP_NODELAY | 11,014 | 5.733 |
+| Spin final P3 stock, optimized profile | 1,565 | 41.008 |
+| Spin final P3 with local TCP_NODELAY, release | 16,929 | 3.818 |
+| Spin final P3 with local TCP_NODELAY, optimized profile | 18,320 | 3.540 |
+| Spin March RC stock, optimized profile | 1,548 | 41.014 |
+| Spin March RC with local TCP_NODELAY, optimized profile | 4,862 | 13.111 |
+
+- Keep the optimized Rust profile: `opt-level=3`, fat LTO, one codegen unit, abort-on-panic and stripped debug info. Use Wasmtime 50.0.0 with the explicit speed setting (`-O opt-level=2`, its default) and compilation cache enabled. Precompilation removes compile work from startup; the sub-1% plaintext sample difference against the same unprecompiled optimized guest does not show a steady-state gain.
+- Binaryen 133 cannot process a component directly. Running `wasm-opt -O3 --all-features --disable-compact-imports` on the linked core before Rust wraps it into the component saved about 29% of the P2 guest size (1,251,544 to 885,309 bytes; see build commands), but was slower than the optimized Rust build in this pilot. It was not selected for the full matrix.
+- Stock Spin leaves the Wasmtime cache enabled. Switching from `wrk` to oha did **not** remove the 41 ms P3 stall. The same optimized final-P3 binary on the same Spin host, changing only TCP_NODELAY on accepted sockets, went from 1,565 to 18,320 req/s. Stock P2 did not show the stall; the shim changed its plaintext throughput by under 1% in this pilot. The shim is local measurement instrumentation, not an upstream fix or a production recommendation.
+
+### Full parity protocol
+
+The timed parity matrix is in progress. The pilot above is not a substitute for it.
+
+- Same machine, masks and pinned native release binaries as the archived comparison. One server at a time, HTTP/1.1 keep-alive, 20 and 64 connections, oha with four workers, a 25-second concurrent warmup and a 15-second timed window, three rounds with rotated/reversed stack order. The runner checks status, response body and media type on every endpoint before timing, including a second path ID, and rejects oha errors and non-2xx responses. Median latency and RSS are medians of the run-level values, not a pooled percentile.
+- The Wasmtime P2 selection is the locally precompiled optimized build with reuse 20,000 and 64 body chunks. The P3 comparison uses the optimized build, reuse 128/16, and one body chunk. Those rows compare each ABI's chosen configuration, not an ABI-only change. Spin P2 is stock; both P3 Spin rows use the labeled local TCP_NODELAY experiment. All Spin guests use the optimized Cargo profile.
+- Plaintext and JSON use native framework handlers or typed Leptos server functions; the path route is a prefix callback in the two `leptos_wasi` guests and a Leptos server function with request context in the Spin template guest. SSR is a minimal page on Leptos only and is not the same workload as the maintained Axum comparison.
+- Peak RSS is sampled every 250 ms in the timed window for the server process (Spin HTTP trigger child only). No TLS, compression, reverse proxy, hydration, or database work is included.
+
+## Superseded wrk results (archive)
 
 Median of three release-mode runs per endpoint. Latencies are milliseconds; RSS is sampled peak resident size in MiB. The native rows are from the previous benchmark on this machine, not reruns.
 

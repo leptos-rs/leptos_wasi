@@ -1,36 +1,15 @@
 mod routes;
 
-use leptos::prelude::provide_context;
-use leptos_wasi::wasip3::prelude::{
-    Handler, HandlerError, init_wasip3_spawner,
-};
-use routes::{Json, Plain, User, user_route};
-use wasip3::http::types::{ErrorCode, Request, Response};
+#[cfg(feature = "p2")]
+mod p2;
+#[cfg(feature = "p3")]
+mod p3;
 
-struct ParityApp;
+#[cfg(all(feature = "p2", feature = "p3"))]
+compile_error!("build one HTTP component ABI at a time");
 
-impl wasip3::exports::http::handler::Guest for ParityApp {
-    async fn handle(request: Request) -> Result<Response, ErrorCode> {
-        init_wasip3_spawner().map_err(|_| ErrorCode::InternalError(None))?;
-        let mut request = wasip3::http_compat::http_from_wasi_request(request)?;
-        let user = user_route(&mut request);
-        Handler::build(request)
-            .await
-            .map_err(HandlerError::into_error_code)?
-            .with_server_fn::<Plain>()
-            .with_server_fn::<Json>()
-            .with_server_fn::<User>()
-            .handle_with_context(
-                || (),
-                move || {
-                    if let Some(user) = user.clone() {
-                        provide_context(user);
-                    }
-                },
-            )
-            .await
-            .map_err(HandlerError::into_error_code)
-    }
+use leptos_wasi::{RegistrationError, RouteTable};
+
+thread_local! {
+    static ROUTES: Result<RouteTable, RegistrationError> = RouteTable::discover(routes::App, None, || {});
 }
-
-wasip3::http::service::export!(ParityApp);

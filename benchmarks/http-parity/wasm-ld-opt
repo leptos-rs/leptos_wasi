@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+"${WASM_LD:?}" "$@"
+while (($#)); do
+    if [[ $1 == -o ]]; then
+        shift
+        output="$1"
+        "${WASM_OPT:?}" "$output" -O3 --all-features --disable-compact-imports -o "${output}.optimized"
+        mv "${output}.optimized" "$output"
+        exit
+    fi
+    shift
+done
+printf 'Expected wasm-ld to receive an output path\n' >&2
+exit 2

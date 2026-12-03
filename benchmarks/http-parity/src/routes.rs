@@ -1,6 +1,11 @@
 use bytes::Bytes;
-use http::{Request, Uri};
+use http::{Response, header};
 use leptos::prelude::*;
+use leptos_router::{
+    components::{Route, Router, Routes},
+    path,
+};
+use leptos_wasi::{StaticRequest, response::Body};
 use serde::{Deserialize, Serialize};
 use server_fn::{
     ContentType, Decodes, Encodes, Format, FormatType,
@@ -53,22 +58,42 @@ pub async fn json() -> Result<Message, ServerFnError> {
     })
 }
 
-#[derive(Clone)]
-pub struct UserId(String);
-
-pub fn user_route<T>(request: &mut Request<T>) -> Option<UserId> {
-    let id = request.uri().path().strip_prefix("/users/")?;
+pub fn user_route(request: StaticRequest<'_>) -> Option<Response<Body>> {
+    let id = request.path();
     if id.is_empty() || id.contains('/') {
         return None;
     }
-    let id = UserId(id.to_owned());
-    *request.uri_mut() = Uri::from_static("/users");
-    Some(id)
+    let mut response =
+        Response::new(Body::Sync(Bytes::copy_from_slice(id.as_bytes())));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(PlainEncoding::CONTENT_TYPE),
+    );
+    Some(response)
 }
 
-#[server(input = GetUrl, output = PlainText, prefix = "", endpoint = "users")]
-pub async fn user() -> Result<String, ServerFnError> {
-    use_context::<UserId>()
-        .map(|id| id.0)
-        .ok_or_else(|| ServerFnError::new("missing user path parameter"))
+#[component]
+pub fn App() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "Not found">
+                <Route path=path!("") view=Home />
+            </Routes>
+        </Router>
+    }
+}
+
+#[component]
+fn Home() -> impl IntoView {
+    view! { <main><h1>"Leptos HTTP parity"</h1><p id="ssr-marker">"simple SSR page"</p></main> }
+}
+
+pub fn shell() -> impl IntoView {
+    view! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head><meta charset="utf-8" /><title>"Leptos HTTP parity"</title></head>
+            <body><App /></body>
+        </html>
+    }
 }
