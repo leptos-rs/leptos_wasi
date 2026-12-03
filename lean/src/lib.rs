@@ -7,30 +7,49 @@
 //! `blocking-write-and-flush` and `outgoing-body.finish`.
 //!
 //! Request headers and body are only read from the host when a handler
-//! needs them, futures are polled inline before any pollable is created,
-//! and the route table is built once per component instance.
+//! needs them, and the route table is built once per component instance.
+//!
+//! Futures are polled inside the guest. A response that is ready without
+//! waiting is sent in one write. A handler that waits on the host (see
+//! [`host`]) costs one `poll` per wait, and whatever body has been produced
+//! by then is flushed first, so slow responses stream.
 
 mod exec;
+pub mod host;
 mod io;
 
-use axum::body::Body;
+use axum::body::Body as AxumBody;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::{FutureExt, Stream, StreamExt};
 use http::{
-    HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header,
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
+    header,
 };
-use http_body_util::BodyExt;
+use io::{Sink, Source};
 use leptos::prelude::*;
 use leptos_router::location::RequestUrl;
 use server_fn::{ServerFn, axum::AxumServerFnBackend};
-use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    future::{Future, ready},
+    pin::Pin,
+};
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
-/// A response that is already fully in memory.
+const HTML: &str = "text/html; charset=utf-8";
+
+/// A response body: already in memory, or produced over time.
+pub enum Body {
+    Full(Bytes),
+    Stream(Pin<Box<dyn Stream<Item = Bytes>>>),
+}
+
+/// A response.
 pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub body: Bytes,
+    pub body: Body,
 }
 
 impl Reply {
@@ -47,17 +66,121 @@ impl Reply {
         Self {
             status,
             headers,
-            body: body.into(),
+            body: Body::Full(body.into()),
         }
     }
 
     pub fn text(body: impl Into<Bytes>) -> Self {
         Self::new(StatusCode::OK, "text/plain; charset=utf-8", body)
     }
+
+    pub fn with_status(mut self, status: StatusCode) -> Self {
+        self.status = status;
+        self
+    }
+}
+
+#[derive(Default)]
+struct Overrides {
+    status: Option<StatusCode>,
+    headers: HeaderMap,
+}
+
+/// Lets a server function or a component change the response status and
+/// headers. For a streamed page, changes made after the first flush are
+/// too late to apply.
+#[derive(Clone, Copy, Default)]
+pub struct ResponseOptions(());
+
+thread_local! {
+    // Per-request state lives here, not in the reactive owner, so a request
+    // that never changes its response allocates nothing for it.
+    static OVERRIDES: RefCell<Option<Overrides>> = const { RefCell::new(None) };
+}
+
+impl ResponseOptions {
+    fn edit(&self, change: impl FnOnce(&mut Overrides)) {
+        OVERRIDES.with_borrow_mut(|overrides| {
+            change(overrides.get_or_insert_with(Overrides::default))
+        });
+    }
+
+    pub fn set_status(&self, status: StatusCode) {
+        self.edit(|o| o.status = Some(status));
+    }
+
+    /// Replaces any header with this name.
+    pub fn insert_header(&self, name: HeaderName, value: HeaderValue) {
+        self.edit(|o| {
+            o.headers.insert(name, value);
+        });
+    }
+
+    /// Adds a header, keeping existing ones (for `set-cookie`).
+    pub fn append_header(&self, name: HeaderName, value: HeaderValue) {
+        self.edit(|o| {
+            o.headers.append(name, value);
+        });
+    }
+
+    /// Responds with `302 Found` to `location`.
+    pub fn redirect(&self, location: &str) {
+        if let Ok(location) = HeaderValue::from_str(location) {
+            self.set_status(StatusCode::FOUND);
+            self.insert_header(header::LOCATION, location);
+        }
+    }
+
+    fn clear() {
+        OVERRIDES.with_borrow_mut(|overrides| *overrides = None);
+    }
+
+    fn apply(reply: &mut Reply) {
+        let Some(mut o) = OVERRIDES.with_borrow_mut(Option::take) else {
+            return;
+        };
+        if let Some(status) = o.status {
+            reply.status = status;
+        }
+        let mut last = None;
+        for (name, value) in o.headers.drain() {
+            // `drain` yields the name once per run of equal names.
+            match name.or(last.clone()) {
+                Some(name) if last.as_ref() == Some(&name) => {
+                    reply.headers.append(name, value);
+                }
+                Some(name) => {
+                    last = Some(name.clone());
+                    reply.headers.insert(name, value);
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// The [`ResponseOptions`] of the request being handled.
+pub fn use_response() -> ResponseOptions {
+    ResponseOptions(())
+}
+
+/// The reactive scope a streamed reply must be polled in.
+struct Scope {
+    owner: Owner,
+}
+
+impl Scope {
+    fn new() -> Self {
+        Self {
+            owner: Owner::new(),
+        }
+    }
 }
 
 type ServerFnHandler =
-    fn(Request<Body>) -> Pin<Box<dyn Future<Output = Response<Body>> + Send>>;
+    fn(
+        Request<AxumBody>,
+    ) -> Pin<Box<dyn Future<Output = Response<AxumBody>> + Send>>;
 type RawHandler = Box<dyn Fn(&str) -> Option<Reply>>;
 
 /// When request headers are fetched from the host.
@@ -151,7 +274,8 @@ impl App {
 
     /// Renders each of these exact targets once per component instance and
     /// serves the stored HTML afterwards. Only for pages whose output does
-    /// not depend on the request, the time, or any other state.
+    /// not depend on the request, the time, or any other state;
+    /// [`ResponseOptions`] are not applied to them.
     pub fn cache_ssr(self, targets: &[&'static str]) -> Self {
         self.cached
             .borrow_mut()
@@ -163,97 +287,239 @@ impl App {
     pub fn handle(&self, request: IncomingRequest, out: ResponseOutparam) {
         let target = request.path_with_query().unwrap_or_default();
         let method = io::method(&request);
-        let path = target.split('?').next().unwrap_or_default();
-        let reply = self
-            .dispatch(&request, &target, path, method)
-            .unwrap_or_else(|| {
-                Reply::text("Internal error")
-                    .with_status(StatusCode::INTERNAL_SERVER_ERROR)
-            });
+        let answer = self.respond(&request, &target, method);
         drop(request);
-        io::send(out, reply);
+        let mut sink = Sink::new(out);
+        match answer {
+            Some((reply, scope)) => deliver(reply, scope, &mut sink),
+            None => deliver(internal_error(), None, &mut sink),
+        }
+        exec::reset();
     }
 
-    fn dispatch(
+    fn respond(
         &self,
-        request: &IncomingRequest,
+        request: &dyn Source,
         target: &str,
-        path: &str,
         method: Method,
-    ) -> Option<Reply> {
-        if let Some((_, handler)) = self
-            .server_fns
-            .get_key_value(&(path, method.clone()))
-            .map(|(k, v)| (k, *v))
+    ) -> Option<(Reply, Option<Scope>)> {
+        ResponseOptions::clear();
+        let path = target.split('?').next().unwrap_or_default();
+        if let Some(handler) =
+            self.server_fns.get(&(path, method.clone())).copied()
         {
             let has_body = !matches!(method, Method::GET | Method::HEAD);
             let mut req = Request::new(if has_body {
-                Body::from(io::read_body(request)?)
+                AxumBody::from(request.body()?)
             } else {
-                Body::empty()
+                AxumBody::empty()
             });
             if has_body || self.headers == RequestHeaders::Always {
-                *req.headers_mut() = io::read_headers(request);
+                *req.headers_mut() = request.headers();
             }
             *req.uri_mut() = target.parse().ok()?;
             *req.method_mut() = method;
-            let owner = Owner::new();
-            let response = exec::block_on(&owner, async move {
-                let (parts, body) = handler(req).await.into_parts();
-                let body = body
-                    .collect()
-                    .await
-                    .map(|b| b.to_bytes())
-                    .unwrap_or_default();
-                Reply {
-                    status: parts.status,
-                    headers: parts.headers,
-                    body,
+            let scope = Scope::new();
+            let response =
+                exec::drive(Some(&scope.owner), handler(req), || {})?;
+            let (parts, body) = response.into_parts();
+            let mut chunks = body.into_data_stream();
+            // A body that is one ready chunk needs no stream at all.
+            let mut ready_chunks = Vec::new();
+            let ended = scope.owner.with(|| {
+                loop {
+                    match chunks.next().now_or_never() {
+                        Some(Some(chunk)) => ready_chunks.extend(chunk.ok()),
+                        Some(None) => break true,
+                        None => break false,
+                    }
                 }
             });
-            drop(owner);
-            return response;
+            let body = if ended && ready_chunks.len() <= 1 {
+                Body::Full(ready_chunks.pop().unwrap_or_default())
+            } else {
+                let rest = chunks.filter_map(|chunk| ready(chunk.ok()));
+                Body::Stream(Box::pin(
+                    futures::stream::iter(ready_chunks).chain(rest),
+                ))
+            };
+            let reply = Reply {
+                status: parts.status,
+                headers: parts.headers,
+                body,
+            };
+            return Some((reply, Some(scope)));
         }
         if method != Method::GET {
-            return Some(
-                Reply::text("Method not allowed")
-                    .with_status(StatusCode::METHOD_NOT_ALLOWED),
-            );
+            let reply = Reply::text("Method not allowed")
+                .with_status(StatusCode::METHOD_NOT_ALLOWED);
+            return Some((reply, None));
         }
         for (prefix, handler) in &self.prefixes {
             if let Some(rest) = path.strip_prefix(prefix) {
                 let rest = rest.strip_prefix('/').unwrap_or(rest);
                 if let Some(reply) = handler(rest) {
-                    return Some(reply);
+                    return Some((reply, None));
                 }
             }
         }
-        const HTML: &str = "text/html; charset=utf-8";
         let slot = self.cached.borrow().iter().position(|(t, _)| *t == target);
         if let Some(slot) = slot
             && let Some(html) = &self.cached.borrow()[slot].1
         {
-            return Some(Reply::new(StatusCode::OK, HTML, html.clone()));
+            return Some((
+                Reply::new(StatusCode::OK, HTML, html.clone()),
+                None,
+            ));
         }
         let shell = self.shell.as_ref()?;
-        let owner = Owner::new();
-        let html = owner.with(|| {
+        let scope = Scope::new();
+        let mut html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
             shell().to_html_stream_in_order()
         });
-        let html = exec::block_on(&owner, html.collect::<String>());
-        drop(owner);
-        let html = Bytes::from(html?);
-        if let Some(slot) = slot {
-            self.cached.borrow_mut()[slot].1 = Some(html.clone());
-        }
-        Some(Reply::new(StatusCode::OK, HTML, html))
+        let Some(slot) = slot else {
+            let mut reply = Reply::new(StatusCode::OK, HTML, Bytes::new());
+            reply.body = Body::Stream(Box::pin(html.map(Bytes::from)));
+            return Some((reply, Some(scope)));
+        };
+        let page = exec::drive(
+            Some(&scope.owner),
+            async {
+                let mut page = String::new();
+                while let Some(chunk) = html.next().await {
+                    page.push_str(&chunk);
+                }
+                page
+            },
+            || {},
+        )?;
+        let page = Bytes::from(page);
+        self.cached.borrow_mut()[slot].1 = Some(page.clone());
+        Some((Reply::new(StatusCode::OK, HTML, page), None))
     }
 }
 
-impl Reply {
-    pub fn with_status(mut self, status: StatusCode) -> Self {
-        self.status = status;
-        self
+fn internal_error() -> Reply {
+    Reply::text("Internal error").with_status(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Where a reply's head and body go.
+trait Output {
+    fn started(&self) -> bool;
+    fn start(&mut self, status: StatusCode, headers: &HeaderMap);
+    fn write(&mut self, bytes: &[u8]);
+    fn end(&mut self);
+}
+
+impl Output for Sink {
+    fn started(&self) -> bool {
+        Sink::started(self)
+    }
+    fn start(&mut self, status: StatusCode, headers: &HeaderMap) {
+        Sink::start(self, status, headers);
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        Sink::write(self, bytes);
+    }
+    fn end(&mut self) {
+        self.finish();
     }
 }
+
+/// Sends a reply. A body that is ready without waiting goes out in one
+/// write; otherwise what exists is flushed each time the guest has to wait.
+fn deliver(mut reply: Reply, scope: Option<Scope>, out: &mut dyn Output) {
+    let body = std::mem::replace(&mut reply.body, Body::Full(Bytes::new()));
+    let mut stream = match body {
+        Body::Full(bytes) => {
+            if scope.is_some() {
+                ResponseOptions::apply(&mut reply);
+            }
+            out.start(reply.status, &reply.headers);
+            out.write(&bytes);
+            out.end();
+            return;
+        }
+        Body::Stream(stream) => stream,
+    };
+    // Take whatever the stream has without waiting. A body that ends here
+    // skips the executor, and a single chunk is written without a copy.
+    let mut only = None;
+    let mut ready = Vec::new();
+    let mut take_ready = || loop {
+        match stream.next().now_or_never() {
+            Some(Some(chunk)) if only.is_none() && ready.is_empty() => {
+                only = Some(chunk);
+            }
+            Some(Some(chunk)) => {
+                if let Some(first) = only.take() {
+                    ready.extend_from_slice(&first);
+                }
+                ready.extend_from_slice(&chunk);
+            }
+            Some(None) => break true,
+            None => break false,
+        }
+    };
+    let ended = match &scope {
+        Some(scope) => scope.owner.with(take_ready),
+        None => take_ready(),
+    };
+    if ended {
+        if scope.is_some() {
+            ResponseOptions::apply(&mut reply);
+        }
+        out.start(reply.status, &reply.headers);
+        out.write(only.as_deref().unwrap_or(&ready));
+        out.end();
+        return;
+    }
+    if let Some(first) = only {
+        ready.extend_from_slice(&first);
+    }
+    let buffer = RefCell::new(ready);
+    let reply = RefCell::new(reply);
+    let out = RefCell::new(out);
+    let flush = |force: bool| {
+        let mut buffer = buffer.borrow_mut();
+        let mut out = out.borrow_mut();
+        if buffer.is_empty() && !force {
+            return;
+        }
+        if !out.started() {
+            let mut reply = reply.borrow_mut();
+            if scope.is_some() {
+                ResponseOptions::apply(&mut reply);
+            }
+            out.start(reply.status, &reply.headers);
+        }
+        out.write(&buffer);
+        buffer.clear();
+    };
+    let finished = exec::drive(
+        scope.as_ref().map(|scope| &scope.owner),
+        async {
+            while let Some(chunk) = stream.next().await {
+                buffer.borrow_mut().extend_from_slice(&chunk);
+            }
+        },
+        || flush(false),
+    );
+    if finished.is_none() && !out.borrow().started() {
+        let mut out = out.borrow_mut();
+        let error = internal_error();
+        out.start(error.status, &error.headers);
+        out.write(b"Internal error");
+        out.end();
+        return;
+    }
+    flush(true);
+    if finished.is_some() {
+        out.borrow_mut().end();
+    }
+    drop(stream);
+}
+
+#[cfg(test)]
+mod tests;

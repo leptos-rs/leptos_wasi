@@ -1,15 +1,19 @@
 use bytes::Bytes;
+use http::{HeaderValue, StatusCode, header::SET_COOKIE};
 use leptos::prelude::*;
 use leptos_router::{
     components::{Route, Router, Routes},
     path,
 };
-use leptos_wasi_lean::{App as Lean, IncomingRequest, Reply, ResponseOutparam};
+use leptos_wasi_lean::{
+    App as Lean, IncomingRequest, Reply, ResponseOutparam, host, use_response,
+};
 use serde::{Deserialize, Serialize};
 use server_fn::{
     ContentType, Decodes, Encodes, Format, FormatType,
     codec::{GetUrl, Json as JsonCodec, Post},
 };
+use std::time::Duration;
 use std::{convert::Infallible, string::FromUtf8Error};
 use wasi::exports::wasi::http::incoming_handler::Guest;
 
@@ -54,6 +58,22 @@ pub async fn json() -> Result<Message, ServerFnError> {
     })
 }
 
+/// Waits on the host clock: exercises the host-I/O path.
+#[server(input = GetUrl, output = Post<PlainEncoding>, prefix = "", endpoint = "sleep")]
+pub async fn sleep() -> Result<String, ServerFnError> {
+    host::sleep(Duration::from_millis(20)).await;
+    Ok("slept".to_owned())
+}
+
+/// Calls another HTTP server through `wasi:http/outgoing-handler`.
+#[server(input = GetUrl, output = Post<PlainEncoding>, prefix = "", endpoint = "fetch")]
+pub async fn fetch(url: String) -> Result<String, ServerFnError> {
+    let (status, body) = host::get(&url)
+        .await
+        .map_err(|error| ServerFnError::new(format!("{error:?}")))?;
+    Ok(format!("{status} {}", String::from_utf8_lossy(&body)))
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     view! {
@@ -61,6 +81,9 @@ pub fn App() -> impl IntoView {
             <Routes fallback=|| "Not found">
                 <Route path=path!("") view=Home />
                 <Route path=path!("cached") view=Home />
+                <Route path=path!("slow") view=Slow />
+                <Route path=path!("old") view=Old />
+                <Route path=path!("teapot") view=Teapot />
             </Routes>
         </Router>
     }
@@ -69,6 +92,40 @@ pub fn App() -> impl IntoView {
 #[component]
 fn Home() -> impl IntoView {
     view! { <main><h1>"Leptos HTTP parity"</h1><p id="ssr-marker">"simple SSR page"</p></main> }
+}
+
+/// The shell is flushed first; the suspended part follows 50 ms later.
+#[component]
+fn Slow() -> impl IntoView {
+    let late = Resource::new(
+        || (),
+        |()| async {
+            host::sleep(Duration::from_millis(50)).await;
+            "late content".to_owned()
+        },
+    );
+    view! {
+        <p id="early">"early content"</p>
+        <Suspense fallback=|| "loading">
+            {move || Suspend::new(async move { view! { <p id="late">{late.await}</p> } })}
+        </Suspense>
+    }
+}
+
+#[component]
+fn Old() -> impl IntoView {
+    use_response().redirect("/");
+    view! { <p>"moved"</p> }
+}
+
+#[component]
+fn Teapot() -> impl IntoView {
+    let response = use_response();
+    response.set_status(StatusCode::IM_A_TEAPOT);
+    for cookie in ["a=1", "b=2"] {
+        response.append_header(SET_COOKIE, HeaderValue::from_static(cookie));
+    }
+    view! { <p>"teapot"</p> }
 }
 
 fn shell() -> impl IntoView {
@@ -85,6 +142,8 @@ thread_local! {
     static APP: Lean = Lean::new()
         .server_fn::<Plain>()
         .server_fn::<Json>()
+        .server_fn::<Sleep>()
+        .server_fn::<Fetch>()
         .get("/users", |id| (!id.is_empty() && !id.contains('/')).then(|| Reply::text(id.to_owned())))
         .cache_ssr(&["/cached"])
         .ssr(shell);

@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bytes = "1"
+http = "1"
 leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
 leptos_router = { version = "=0.8.17", features = ["ssr"] }
 leptos-wasi-lean = { path = ".." }

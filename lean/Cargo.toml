@@ -20,6 +20,10 @@ wasi = "=0.14.7"
 
 [workspace]
 members = [".", "bench"]
+exclude = ["vendor"]
+
+[patch.crates-io]
+leptos_router = { path = "vendor/leptos_router" }
 
 [profile.release]
 opt-level = 3

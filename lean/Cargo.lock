@@ -806,6 +806,7 @@ name = "lean-parity"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "http",
  "leptos",
  "leptos-wasi-lean",
  "leptos_router",
@@ -942,8 +943,6 @@ dependencies = [
 [[package]]
 name = "leptos_router"
 version = "0.8.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f92787ebcb5f25af6a67513dacfd75cbffce5bda3f361e2e947c3fc4e3adc14b"
 dependencies = [
  "any_spawner",
  "either_of",
