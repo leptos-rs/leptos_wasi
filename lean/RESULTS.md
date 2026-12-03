@@ -28,3 +28,21 @@ not traced.
 | Bare `wasi:http` guest | 9 | 9 | 9 | - |
 | `leptos-wasi-lean` | 9 | 9 | 9 | 9 |
 | `leptos_wasi` (main crate) | 15 | 15 | 13 | 15 |
+
+## Round 2: closing the remaining gap
+
+Wasmtime's guest profiler (`--profile=guest`) on `/plain` puts adapter and
+server-function code at about 5% of guest samples and allocation at about
+7%; the rest is the nine host calls the bare guest also makes. On SSR `/`,
+Leptos rendering and routing is about 23% of guest samples.
+
+- **Micro-optimizations, not kept:** caching the converted response header
+  list and polling with a no-op waker first. Four interleaved A/B rounds on
+  `/plain` and `/json` showed no gain; run-to-run spread on this machine is
+  about +/-10% (`results-round2-micro-opts.csv` has the build with them).
+- **`App::cache_ssr`, kept:** opt-in, renders a listed target once per
+  component instance and serves the stored HTML afterwards. Median of 3:
+  109,661 req/s / 0.57 ms p50 / 1.20 ms p99 for `/cached`, against 62,070
+  for uncached `/` in the same run (`results-round2-cached-ssr.csv`), and
+  108,105 for the bare guest's `/plain` in the run before it. Still 9 host
+  calls.

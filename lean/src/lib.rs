@@ -23,7 +23,7 @@ use http_body_util::BodyExt;
 use leptos::prelude::*;
 use leptos_router::location::RequestUrl;
 use server_fn::{ServerFn, axum::AxumServerFnBackend};
-use std::{collections::HashMap, future::Future, pin::Pin};
+use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin};
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
 /// A response that is already fully in memory.
@@ -75,6 +75,7 @@ pub struct App {
     prefixes: Vec<(&'static str, RawHandler)>,
     shell: Option<Box<dyn Fn() -> AnyView>>,
     headers: RequestHeaders,
+    cached: RefCell<Vec<(&'static str, Option<Bytes>)>>,
 }
 
 impl Default for App {
@@ -91,6 +92,7 @@ impl App {
             prefixes: Vec::new(),
             shell: None,
             headers: RequestHeaders::WithBody,
+            cached: RefCell::new(Vec::new()),
         }
     }
 
@@ -144,6 +146,16 @@ impl App {
         shell: impl Fn() -> V + 'static,
     ) -> Self {
         self.shell = Some(Box::new(move || shell().into_any()));
+        self
+    }
+
+    /// Renders each of these exact targets once per component instance and
+    /// serves the stored HTML afterwards. Only for pages whose output does
+    /// not depend on the request, the time, or any other state.
+    pub fn cache_ssr(self, targets: &[&'static str]) -> Self {
+        self.cached
+            .borrow_mut()
+            .extend(targets.iter().map(|target| (*target, None)));
         self
     }
 
@@ -216,6 +228,13 @@ impl App {
                 }
             }
         }
+        const HTML: &str = "text/html; charset=utf-8";
+        let slot = self.cached.borrow().iter().position(|(t, _)| *t == target);
+        if let Some(slot) = slot
+            && let Some(html) = &self.cached.borrow()[slot].1
+        {
+            return Some(Reply::new(StatusCode::OK, HTML, html.clone()));
+        }
         let shell = self.shell.as_ref()?;
         let owner = Owner::new();
         let html = owner.with(|| {
@@ -224,9 +243,11 @@ impl App {
         });
         let html = exec::block_on(&owner, html.collect::<String>());
         drop(owner);
-        html.map(|html| {
-            Reply::new(StatusCode::OK, "text/html; charset=utf-8", html)
-        })
+        let html = Bytes::from(html?);
+        if let Some(slot) = slot {
+            self.cached.borrow_mut()[slot].1 = Some(html.clone());
+        }
+        Some(Reply::new(StatusCode::OK, HTML, html))
     }
 }
 

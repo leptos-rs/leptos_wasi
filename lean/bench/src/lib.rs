@@ -60,6 +60,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <Routes fallback=|| "Not found">
                 <Route path=path!("") view=Home />
+                <Route path=path!("cached") view=Home />
             </Routes>
         </Router>
     }
@@ -85,6 +86,7 @@ thread_local! {
         .server_fn::<Plain>()
         .server_fn::<Json>()
         .get("/users", |id| (!id.is_empty() && !id.contains('/')).then(|| Reply::text(id.to_owned())))
+        .cache_ssr(&["/cached"])
         .ssr(shell);
 }
 
