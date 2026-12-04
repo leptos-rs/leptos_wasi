@@ -209,12 +209,17 @@ pub enum RequestHeaders {
     Always,
 }
 
+type Page = Box<dyn Fn(bool) -> leptos::tachys::ssr::StreamBuilder>;
+
 /// The application: built once per component instance, reused per request.
 pub struct App {
     server_fns: HashMap<(&'static str, Method), ServerFnHandler>,
     prefixes: Vec<(&'static str, RawHandler)>,
     assets: Vec<(&'static str, Assets)>,
     shell: Option<Box<dyn Fn() -> AnyView>>,
+    /// Renders the shell with its concrete type: `AnyView` would wrap the
+    /// document in a branch marker that lands before `<!DOCTYPE html>`.
+    page: Option<Page>,
     headers: RequestHeaders,
     parts: bool,
     body: BodyPolicy,
@@ -242,6 +247,7 @@ impl App {
             prefixes: Vec::new(),
             assets: Vec::new(),
             shell: None,
+            page: None,
             headers: RequestHeaders::WithBody,
             parts: false,
             body: BodyPolicy::default(),
@@ -416,7 +422,11 @@ impl App {
         mut self,
         shell: impl Fn() -> V + 'static,
     ) -> Self {
-        self.shell = Some(Box::new(move || shell().into_any()));
+        let shell = std::rc::Rc::new(shell);
+        let discover = shell.clone();
+        self.shell = Some(Box::new(move || discover().into_any()));
+        self.page =
+            Some(Box::new(move |out_of_order| render(shell(), out_of_order)));
         // `<Redirect>` writes this request's response options, which live
         // outside the reactive tree, so one process-wide hook serves all.
         leptos_router::components::set_default_server_redirect(|path| {
@@ -606,7 +616,7 @@ impl App {
                 None,
             ));
         }
-        let shell = self.shell.as_ref()?;
+        let page = self.page.as_ref()?;
         let found = slot
             .is_none()
             .then(|| self.route_table().map(|table| table.find(path)))
@@ -671,19 +681,16 @@ impl App {
             if self.meta {
                 let (meta, output) = leptos_meta::ServerMetaContext::new();
                 provide_context(meta);
-                let page = render(shell(), out_of_order);
+                let html = page(out_of_order);
                 return futures::future::Either::Right(
-                    futures::stream::once(output.inject_meta_context(page))
+                    futures::stream::once(output.inject_meta_context(html))
                         .flatten(),
                 );
             }
             #[cfg(feature = "meta")]
-            return futures::future::Either::Left(render(
-                shell(),
-                out_of_order,
-            ));
+            return futures::future::Either::Left(page(out_of_order));
             #[cfg(not(feature = "meta"))]
-            render(shell(), out_of_order)
+            page(out_of_order)
         });
         #[cfg(not(feature = "nonce"))]
         let page_nonce: Option<String> = None;
@@ -787,10 +794,18 @@ impl Rewrite {
             let links = split.links(&prefetch, self.nonce.as_deref());
             chunk = split::insert_before_head_end(chunk, &links);
         }
-        if let Some((wrong, right)) = &self.crossorigin
-            && chunk.contains(wrong.as_str())
-        {
-            chunk = chunk.replace(wrong.as_str(), right);
+        // `HydrationScripts` belongs in `<head>`: once it has ended, the
+        // rest of the page is not scanned.
+        if let Some((wrong, right)) = &self.crossorigin {
+            let head_end = chunk.find("</head>");
+            let end = head_end.unwrap_or(chunk.len());
+            if chunk[..end].contains(wrong.as_str()) {
+                chunk =
+                    chunk[..end].replace(wrong.as_str(), right) + &chunk[end..];
+            }
+            if head_end.is_some() {
+                self.crossorigin = None;
+            }
         }
         chunk
     }

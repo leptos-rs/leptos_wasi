@@ -322,6 +322,19 @@ fn branch_markers_keep_the_type_id_format() {
 }
 
 #[test]
+fn document_starts_with_the_doctype() {
+    // A comment before `<!DOCTYPE html>` puts browsers in quirks mode.
+    let app = App::new().ssr(|| {
+        view! {
+            <!DOCTYPE html>
+            <html><body><p>"page"</p></body></html>
+        }
+    });
+    let text = get(&app, "/").text();
+    assert!(text.starts_with("<!DOCTYPE html>"), "{text}");
+}
+
+#[test]
 fn nested_route_sees_params_query_and_matched_path() {
     let out = get(&app(), "/teams/red/members/7?tab=open");
     assert_eq!(out.status(), StatusCode::OK);
