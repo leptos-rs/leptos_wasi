@@ -1,0 +1,21 @@
+[package]
+name = "lean-parity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Benchmark guest: `#[server]` generates public items, so the library
+# lints of the workspace do not apply here.
+
+[dependencies]
+bytes = "1"
+http = "1"
+leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
+leptos_router = { version = "=0.8.17", features = ["ssr"] }
+leptos-wasi-lean = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
+wasi = "=0.14.7"

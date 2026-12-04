@@ -1,156 +1,114 @@
 [package]
-name = "leptos-wasi-runtime"
-authors = ["Enzo Nocera", "Uriah Galang"]
-license = "MIT"
-repository = "https://github.com/codeitlikemiley/leptos_wasi"
-description = "WASI integrations for the Leptos web framework."
-version = "0.5.5"
+name = "leptos-wasi-lean"
+version = "0.0.1"
 edition = "2024"
-rust-version = "1.94.0"
-include = [
-    "/benches/**",
-    "/src/**",
-    "/CHANGELOG.md",
-    "/COMPATIBILITY.md",
-    "/LICENSE",
-    "/MIDDLEWARE.md",
-    "/MIGRATION.md",
-    "/PERFORMANCE.md",
-    "/PRODUCTION.md",
-    "/README.md",
-    "/SPIN_COMPATIBILITY.md",
-]
+publish = false
+description = "Minimal-host-call Leptos adapter for wasi:http (Preview 2)"
 
-[lib]
-name = "leptos_wasi"
+[lints]
+workspace = true
 
 [dependencies]
-throw_error = "0.3.1"
-hydration_context = "0.3.0"
-futures = "0.3.32"
-wasi = { version = "0.14.7", optional = true }
-wasip3 = { version = "=0.9.0", features = ["http-compat"], optional = true }
-leptos = { version = "0.8.22", default-features = false, features = ["nonce", "ssr"] }
-leptos_meta = { version = "0.8.6", default-features = false, features = ["ssr"] }
-leptos_router = { version = "0.8.14", default-features = false, features = ["ssr"] }
+any_spawner = "0.3"
+axum = { version = "0.8", default-features = false }
+bytes = "1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
+http-body-util = "0.1"
+leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
+leptos_router = { version = "=0.8.17", features = ["ssr"] }
+leptos_meta = { version = "0.8", features = ["ssr"], optional = true }
+server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
-tachys = { version = "0.2.18", default-features = false }
-server_fn = { version = "0.8.13", features = ["generic", "axum-no-default"], default-features = false }
-any_spawner = { version = "0.3.0", features = ["futures-executor"] }
-http = "1.4.1"
-http-body = "1.0.1"
-http-body-util = "0.1.3"
-parking_lot = "0.12.5"
-reactive_graph = { version = "0.2.14", default-features = false, features = ["sandboxed-arenas"] }
-bytes = "1.11.1"
-routefinder = "0.5.4"
-mime_guess = "2.0"
-thiserror = "2"
-async-stream = "0.3.6"
-axum-core = "0.5.6"
-tracing = { version = "0.1.44", optional = true }
-worker = { version = "0.9", default-features = false, features = ["http"], optional = true }
-lambda_http = { version = "1.3", optional = true }
-hyper = { version = "1", features = ["server", "http1", "http2"], optional = true }
-hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio"], optional = true }
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "time", "signal"], optional = true }
-# The WinterCG edge deps compile on every target even though they only run
-# on wasm32 - that is what lets host CI typecheck the adapter, the same
-# trick the `worker` crate dependency relies on.
-wasm-bindgen = { version = "0.2", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
-wasm-streams = { version = "0.7", optional = true }
-js-sys = { version = "0.3", optional = true }
-gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
-web-sys = { version = "0.3", optional = true, features = [
-    "Headers",
-    "ReadableStream",
-    "Request",
-    "Response",
-    "ResponseInit",
-] }
-
-# `std::time::Instant` panics on wasm32-unknown-unknown. Request tracing uses
-# `web-time`'s drop-in replacement there; every other target keeps std.
-#
-# The two `getrandom` generations enable their `wasm_js` backend for the
-# `workers` feature. `rand` reaches 0.3 through `leptos` and the `worker`
-# crate reaches 0.4; feature unification then applies the backend to the
-# whole graph, so applications only need the matching rustflags cfg and do
-# not pin either version themselves.
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-web-time = { version = "1.1", optional = true }
-getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
-getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
-
-[[bench]]
-name = "route_discovery"
-harness = false
-
-[[bench]]
-name = "hot_path"
-harness = false
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-divan = "0.1.21"
-tokio = { version = "1.52", features = ["full"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
-anyhow = "1.0"
-serde_json = "1.0"
-
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "deny"
-
-[lints.clippy]
-# Warn rather than deny: a bare `cargo clippy` then shows contributors exactly
-# what CI checks, and the `-D warnings` the Makefile already passes promotes
-# every one of these to an error there. Denying here would collapse that split
-# and make each clippy release a hard local block for no gain.
-pedantic = { level = "warn", priority = -1 }
-
-too_many_lines = "allow"          # 2 hits, both test functions
-struct_excessive_bools = "allow"  # 1 hit, a test config struct
-module_name_repetitions = "allow" # 0 hits; matches the three tests/ crates
-
-# Zero hits in production code. Denying them costs only the #[expect] on the
-# three test modules that legitimately panic, and it matters more here than in
-# a typical library: a panic in a WASI component traps the instance - no
-# unwind, nothing to catch it, and the host loses the store.
-#
-# expect_used is deliberately absent. [lints] is package-scoped, and the
-# Makefile passes -D warnings, so any level above "allow" would deny
-# `.expect("...")` in tests too - where a message-carrying assertion is
-# exactly what you want.
-unwrap_used = "deny"
-panic = "deny"
-
-# Zero hits across src/ and tests/ today. Free to deny, and each rules out a
-# class of accident that matters more than usual in a component that traps
-# instead of unwinding: a panic takes the whole instance down.
-todo = "deny"
-unimplemented = "deny"
-dbg_macro = "deny"
-mem_forget = "deny"
-exit = "deny"
-unwrap_in_result = "deny"
-float_cmp_const = "deny"
-
-# src/ carries no #[allow] at all. Denying these keeps it that way: any
-# future suppression has to be #[expect] and has to say why.
-allow_attributes = "deny"
-allow_attributes_without_reason = "deny"
+wasi = "=0.14.7"
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["wasip2"]
-wasip2 = ["dep:wasi"]
-wasip3 = ["dep:wasip3"]
-workers = ["dep:worker", "dep:getrandom", "dep:getrandom03"]
-aws = ["dep:lambda_http", "any_spawner/tokio"]
-serve = ["dep:hyper", "dep:hyper-util", "dep:tokio", "any_spawner/tokio"]
-edge = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:wasm-streams", "dep:js-sys", "dep:gloo-timers", "dep:web-sys", "dep:getrandom", "dep:getrandom03"]
-islands-router = ["tachys/islands"]
-tracing = ["dep:tracing", "dep:web-time"]
+# `App::meta`: leptos_meta tags injected into `<head>`.
+meta = ["dep:leptos_meta"]
+# `App::nonce` and `App::csp`: a per-page CSP nonce.
+nonce = ["leptos/nonce"]
+# Islands SSR: `#[island]` components render `<leptos-island>` markers.
+islands = ["leptos/islands"]
+# Client-side islands navigation: branch markers in SSR output, and an
+# `Islands-Router` request renders as a navigation.
+islands-router = ["islands", "leptos/islands-router"]
+# `request`, `server_fn` and `render` spans and a `response` event with the
+# status, for the app's own `tracing` subscriber.
+tracing = ["dep:tracing"]
 
-[package.metadata.docs.rs]
-all-features = true
+
+# Lints from https://github.com/morganlinton/BeautifulRust (lints/lints.toml).
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"          # each unsafe op needs its own unsafe block
+missing_debug_implementations = "warn"   # every public type implements Debug
+missing_docs = "warn"                    # [lib] document every public item
+unreachable_pub = "warn"                 # pub items that aren't actually exported
+rust_2018_idioms = { level = "warn", priority = -1 } # 2018-edition idioms, e.g. Formatter<'_>
+
+[workspace.lints.clippy]
+# Groups first, at lower priority so the individual settings below win.
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Panics: return errors, and give every intentional panic a reason.
+unwrap_used = "warn"                     # use ?, or expect("why this cannot fail")
+expect_used = "allow"                    # expect with a reason is the sanctioned form
+panic_in_result_fn = "warn"              # a fn returning Result shouldn't also panic
+missing_panics_doc = "warn"              # [lib] document reachable panics under # Panics
+missing_errors_doc = "warn"              # [lib] document failures under # Errors
+missing_assert_message = "warn"          # assert! says what went wrong (quiet inside #[test])
+
+# Suppressions must explain themselves and expire when no longer needed.
+allow_attributes = "warn"                # prefer #[expect] over #[allow] (needs rust-version 1.81+)
+allow_attributes_without_reason = "warn" # every suppression says why (needs rust-version 1.81+)
+
+# Unsafe must be justified.
+undocumented_unsafe_blocks = "warn"      # // SAFETY: comment on every unsafe block
+multiple_unsafe_ops_per_block = "warn"   # one unsafe operation per block
+
+# API shape.
+fn_params_excessive_bools = "warn"       # bool parameters: use an enum or two methods
+struct_excessive_bools = "warn"          # many bool fields: use an enum or bitflags
+clone_on_ref_ptr = "warn"                # write Rc::clone(&x) so cheap clones are visible
+redundant_clone = "warn"                 # a clone whose original is never used again
+rc_buffer = "warn"                       # Rc<String> / Rc<Vec<T>>: use Rc<str> / Rc<[T]>
+
+# Evolution.
+exhaustive_enums = "warn"                # [lib] exported enums are #[non_exhaustive] (quiet in binaries)
+
+# Idioms.
+string_add = "warn"                      # build strings with format! or push_str, not +
+wildcard_imports = "warn"                # no glob imports (use super::* in tests is allowed)
+
+# Output and debugging leftovers.
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"                    # [lib] libraries log, they don't print
+print_stderr = "warn"                    # [lib] libraries log, they don't print
+
+# Casts that silently lose information.
+as_conversions = "warn"                  # prefer From / TryFrom
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+
+# Pedantic lints that are mostly noise in practice, or that the skill disagrees with.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+module_inception = "allow"               # a leaf module named after its main item is fine
+enum_glob_use = "allow"                  # use Enum::* inside a function that matches on it
+
+[workspace]
+members = [".", "benchmarks/guest"]
+exclude = ["vendor"]
+
+[patch.crates-io]
+leptos_router = { path = "vendor/leptos_router" }
+tachys = { path = "vendor/tachys" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

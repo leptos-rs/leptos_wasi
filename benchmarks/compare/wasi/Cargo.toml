@@ -1,0 +1,14 @@
+[package]
+name = "compare-wasi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+compare-app = { path = "../app", features = ["ssr"] }
+leptos = { version = "=0.8.22", features = ["ssr"] }
+leptos_wasi = { package = "leptos-wasi-runtime", git = "https://github.com/codeitlikemiley/leptos_wasi", rev = "4630b602289961075677259e5ae998bf97e53dc3", default-features = false, features = ["wasip2", "islands-router"] }
+wasi = "=0.14.7"
