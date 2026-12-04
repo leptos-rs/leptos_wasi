@@ -1,0 +1,66 @@
+[package]
+name = "lean-hydrate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The server is the wasip2 `cdylib`; cargo-leptos only needs a bin target
+# to exist, and `--frontend-only` never builds it.
+[[bin]]
+name = "lean-hydrate"
+path = "src/main.rs"
+
+[dependencies]
+leptos = { version = "=0.8.22", default-features = false }
+leptos_router = { version = "=0.8.17" }
+serde = { version = "1", features = ["derive"] }
+server_fn = { version = "=0.8.13", default-features = false }
+# Server (wasm32-wasip2)
+leptos-wasi-lean = { path = "../..", optional = true }
+wasi = { version = "=0.14.7", optional = true }
+# Browser (wasm32-unknown-unknown)
+console_error_panic_hook = { version = "0.1", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+
+[features]
+ssr = [
+    "leptos/ssr",
+    "leptos_router/ssr",
+    "server_fn/axum-no-default",
+    "dep:leptos-wasi-lean",
+    "dep:wasi",
+]
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+    "dep:wasm-bindgen",
+]
+
+[package.metadata.leptos]
+output-name = "hydrate"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+lib-features = ["hydrate"]
+lib-default-features = false
+bin-features = ["ssr"]
+bin-default-features = false
+hash-files = false
+
+[workspace]
+
+[patch.crates-io]
+leptos_router = { path = "../../vendor/leptos_router" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"

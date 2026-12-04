@@ -1,0 +1,4 @@
+[env]
+# `HydrationScripts` names the browser files after this at compile time;
+# cargo-leptos writes `pkg/hydrate.js` and `pkg/hydrate.wasm`.
+LEPTOS_OUTPUT_NAME = "hydrate"
