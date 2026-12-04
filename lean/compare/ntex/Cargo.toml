@@ -1,0 +1,22 @@
+[package]
+name = "compare-ntex"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+compare-app = { path = "../app", features = ["ntex"] }
+leptos = { version = "=0.8.22", features = ["ssr"] }
+leptos-ntex-unofficial = { version = "=0.8.0", features = ["islands-router"] }
+ntex = { version = "3", features = ["tokio"] }
+
+# Own workspace: the `ntex` feature switches the app's server functions to
+# the ntex backend, which the Axum and WASI servers must not see.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

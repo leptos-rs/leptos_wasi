@@ -1,0 +1,13 @@
+[package]
+name = "compare-axum"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+compare-app = { path = "../app", features = ["ssr"] }
+leptos = { version = "=0.8.22", features = ["ssr"] }
+leptos_axum = { version = "0.8", features = ["islands-router"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tower-http = { version = "0.6", features = ["fs"] }

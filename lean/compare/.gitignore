@@ -1,0 +1,6 @@
+target/
+ntex/target/
+lean/target/
+screenshots/
+results/*/*.json
+results/*/*.log

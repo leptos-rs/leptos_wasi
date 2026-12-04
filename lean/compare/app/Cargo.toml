@@ -1,0 +1,52 @@
+[package]
+name = "compare-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# cargo-leptos needs a bin target; `--frontend-only` never builds it.
+[[bin]]
+name = "compare-app"
+path = "src/main.rs"
+
+[dependencies]
+leptos = { version = "=0.8.22", default-features = false, features = ["islands", "islands-router"] }
+leptos_meta = { version = "=0.8.6", default-features = false }
+leptos_router = { version = "=0.8.17" }
+serde = { version = "1", features = ["derive"] }
+server_fn = { version = "=0.8.13", default-features = false }
+leptos-ntex-unofficial = { version = "=0.8.0", features = ["islands-router"], optional = true }
+# Browser (wasm32-unknown-unknown)
+console_error_panic_hook = { version = "0.1", optional = true }
+uuid = { version = "1.18", features = ["js", "v4"], optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+
+[features]
+ssr = [
+    "leptos/ssr",
+    "leptos_meta/ssr",
+    "leptos_router/ssr",
+    "server_fn/axum-no-default",
+]
+ntex = ["ssr", "dep:leptos-ntex-unofficial"]
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+    "dep:uuid",
+    "dep:wasm-bindgen",
+]
+
+[package.metadata.leptos]
+output-name = "counter"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+tailwind-input-file = "input.css"
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"
+bin-features = ["ssr"]
+bin-default-features = false
+hash-files = false
