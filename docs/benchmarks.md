@@ -49,13 +49,31 @@ lazy `#[island]` counter (`get_count`, `increment_count`), an `/about` page
 for `islands-router` navigation, a JSON `hello` server function and split
 browser wasm. All five servers run the same crate.
 
-These tables were measured before the
-[mailbox](optimizations.md#mailbox-no-host-calls-for-ready-responses) and
-[one-scan `<head>`](optimizations.md#one-scan-of-head) changes, which make
-the lean pages 20–35% faster on the custom host. Only the custom host was
-re-measured for those changes.
+### Latest custom host (after mailbox ABI and one-scan `<head>`)
 
-### Counter page, req/s
+Measured on `ultra` after [PR #59](https://github.com/codeitlikemiley/leptos_wasi/pull/59)
+and [PR #60](https://github.com/codeitlikemiley/leptos_wasi/pull/60) with
+[`ab-custom-host.sh`](../benchmarks/compare/ab-custom-host.sh) (median of 5
+rounds, req/s). The other servers in the five-server tables below were not
+re-measured for these changes.
+
+| Endpoint | 4 CPUs (64 conn) | 1 CPU (16 conn) |
+|---|---:|---:|
+| counter page | 33,725 | 8,514 |
+| about page | 52,678 | 13,117 |
+| islands-router nav | 52,854 | 13,157 |
+| get_count | 180,402 | 51,552 |
+| increment_count | 146,543 | 43,633 |
+| hello (GET json) | 370,969 | 85,807 |
+| static counter.js | 291,878 | 77,915 |
+
+Raw data:
+[`head-scan-custom-host-4cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-4cpu.csv),
+[`head-scan-custom-host-1cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-1cpu.csv).
+
+### Five-server baseline (before mailbox ABI and one-scan `<head>`)
+
+#### Counter page, req/s
 
 | Server | 4 CPUs | 1 CPU |
 |---|---:|---:|
@@ -65,7 +83,7 @@ re-measured for those changes.
 | Lean, `wasmtime serve` | 19,886 | 5,081 |
 | Lean, custom host | 31,128 | 7,780 |
 
-### All endpoints, 4 server CPUs, 64 connections
+#### All endpoints, 4 server CPUs, 64 connections
 
 req/s (p99).
 
@@ -79,7 +97,7 @@ req/s (p99).
 | hello (GET json) | 241,050 (0.48 ms) | 295,810 (0.35 ms) | 61,167 (2.14 ms) | 96,706 (1.32 ms) | 341,742 (0.57 ms) |
 | static counter.js | 29,435 (3.76 ms) | 35,702 (5.52 ms) | 22,698 (5.55 ms) | 50,456 (2.25 ms) | 297,796 (3.14 ms) |
 
-### All endpoints, 1 server CPU, 16 connections
+#### All endpoints, 1 server CPU, 16 connections
 
 | Endpoint | Axum | ntex | leptos_wasi (`wasmtime serve`) | Lean (`wasmtime serve`) | Lean (custom host) |
 |---|---:|---:|---:|---:|---:|
@@ -231,6 +249,8 @@ noted; raw CSVs in [`benchmarks/host/results`](../benchmarks/host/results).
 | 6 follow-up: tachys marker patch | Islands example `/` +4.1%, `/about` +3.3% |
 | 7: route modes | Every path within 3%; an `Async` route is about 5% slower than out of order |
 | 8: tracing, hardening | App code within 1.6% (`/cached` −3.1%, rerun +4.8%); host timeouts within 2% on `/json` (`/cached` −4.8%, rerun +1.8%) |
+| Mailbox ABI ([PR #59](https://github.com/codeitlikemiley/leptos_wasi/pull/59)) | 1 CPU: `/json` +9.7%, `/users/12345` +13.8%, SSR `/` +7.3%, `/cached` +14.7%; compare `get_count` +8.6% (4 CPUs) |
+| One-scan `<head>` ([PR #60](https://github.com/codeitlikemiley/leptos_wasi/pull/60)) | Compare custom host (1 CPU / 4 CPUs): counter +24.1% / +20.5%, about +31.9% / +33.3%, nav +32.9% / +34.5%; `wasmtime serve` counter +7.6% (1 CPU) |
 
 ### Wasmtime `Config` sweep (`wasmtime serve`)
 

@@ -24,12 +24,14 @@ split browser assets.
 | ntex | 32,894 | 8,194 |
 | Original leptos_wasi, `wasmtime serve` | 21,379 | 5,536 |
 | Lean, `wasmtime serve` | 19,886 | 5,081 |
-| Lean, custom host | 31,128 | 7,780 |
+| Lean, custom host (same-run baseline) | 31,128 | 7,780 |
+| Lean, custom host (latest `ultra`, separate run) | **33,725** | **8,514** |
 
-This run came before the mailbox ABI and the one-scan `<head>` change. The
-`<head>` change makes the counter page 20–24% faster on the custom host; the
-other servers were not re-measured
-([optimizations](docs/optimizations.md#one-scan-of-head)).
+The first five rows come from one same-run comparison before the
+[mailbox ABI](docs/optimizations.md#mailbox-no-host-calls-for-ready-responses)
+and [one-scan `<head>`](docs/optimizations.md#one-scan-of-head) changes. The
+last row is the current custom host after both changes (median of 5 rounds);
+the other servers were not re-measured.
 
 Server functions, JSON, static files, latency and memory are covered in
 [docs/benchmarks.md](docs/benchmarks.md). A browser recording of the app on

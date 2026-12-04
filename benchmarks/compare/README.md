@@ -52,6 +52,25 @@ non-200 status is rejected.
 
 ## Results
 
+### Latest custom host (after mailbox ABI and one-scan `<head>`)
+
+8-CPU x86-64 VM, Wasmtime 50, `oha`, median of 5 rounds (`./ab-custom-host.sh`), req/s.
+The other servers below were not re-measured for PR #59 and PR #60.
+
+| Endpoint | 4 CPUs (64 conn) | 1 CPU (16 conn) |
+|---|---:|---:|
+| counter page | 33,725 | 8,514 |
+| about page | 52,678 | 13,117 |
+| islands-router nav | 52,854 | 13,157 |
+| get_count | 180,402 | 51,552 |
+| increment_count | 146,543 | 43,633 |
+| hello (GET json) | 370,969 | 85,807 |
+| static counter.js | 291,878 | 77,915 |
+
+Raw data: `results/head-scan-custom-host-4cpu.csv`, `results/head-scan-custom-host-1cpu.csv`.
+
+### Five-server baseline (before mailbox ABI and one-scan `<head>`)
+
 8-CPU x86-64 VM, Wasmtime 50, oha. Median of 3 rounds, req/s (p99).
 
 **4 server CPUs, 64 connections**
