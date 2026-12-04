@@ -120,6 +120,8 @@ where
         state,
         #[cfg(feature = "ssr")]
         state: std::sync::Arc::new(std::sync::OnceLock::new()),
+        #[cfg(feature = "ssr")]
+        owner: Owner::current().map(|owner| owner.downgrade()),
         set_is_routing,
         query_mutations: Default::default(),
         location_provider,
@@ -141,6 +143,11 @@ pub(crate) struct RouterContext {
     pub state: ArcRwSignal<State>,
     #[cfg(feature = "ssr")]
     pub state: std::sync::Arc<std::sync::OnceLock<ArcRwSignal<State>>>,
+    /// The scope `location` is created in, whichever descendant asks for
+    /// it first: its signals must live as long as the router. Weak,
+    /// because that scope owns this context.
+    #[cfg(feature = "ssr")]
+    pub owner: Option<reactive_graph::owner::WeakOwner>,
     pub set_is_routing: Option<SignalSetter<bool>>,
     pub query_mutations:
         ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,

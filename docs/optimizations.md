@@ -147,14 +147,17 @@ comparison app:
   +15.6%, about +12.2%.
 - **Cached + external `HydrationScripts`** (`vendor/leptos` caches the
   formatted bootstrap JS once per process via `OnceLock` and supports
-  `<script type="module" src="/__leptos_hydration.js">`; `App::ssr` registers
-  and serves that static JS route): avoids formatting and copying ~13 KB of
-  inline JS into every `<head>`. 1-CPU A/B on top of `talc`: counter +31.4%,
+  `<script type="module" src="/__leptos_hydration.{hash}.js">`;
+  `App::external_hydration_scripts`, behind the `external-hydration`
+  feature, registers the shell's configuration and serves that file with
+  an immutable cache lifetime, since the URL carries a hash of the body):
+  avoids formatting and copying ~13 KB of inline JS into every `<head>`. 1-CPU A/B on top of `talc`: counter +31.4%,
   about +47.0%, islands-router nav +35.8%.
 - **Lighter SSR router** (`vendor/leptos_router` builds `Location` and
   `State` lazily via `OnceLock` in `RouterContext` on SSR, skips the no-op
-  redirect hook, and resolves `<A>` statically on SSR without an `ArcMemo`
-  per link): 1-CPU A/B on top of external `HydrationScripts`: counter +8.7%,
+  redirect hook, and resolves an `<A>` whose `href` is a fixed string once
+  on SSR, without an `ArcMemo` per link; a closure `href` is still read
+  when the attributes render): 1-CPU A/B on top of external `HydrationScripts`: counter +8.7%,
   about +16.6%, islands-router nav +16.2%.
 
 Combined custom host A/B against post-PR #60 `ultra`, median of 5 rounds,

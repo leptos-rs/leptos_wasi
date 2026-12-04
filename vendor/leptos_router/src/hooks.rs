@@ -175,6 +175,8 @@ pub fn use_location() -> Location {
         current_url,
         #[cfg(feature = "ssr")]
         state,
+        #[cfg(feature = "ssr")]
+        owner,
         ..
     } = use_context().expect("Tried to access Location outside a <Router>.");
     #[cfg(not(feature = "ssr"))]
@@ -187,7 +189,12 @@ pub fn use_location() -> Location {
                     crate::location::State::new(None),
                 )
             });
-            Location::new(current_url.read_only(), state.read_only())
+            let new =
+                || Location::new(current_url.read_only(), state.read_only());
+            match owner.as_ref().and_then(|owner| owner.upgrade()) {
+                Some(owner) => owner.with(new),
+                None => new(),
+            }
         })
         .clone()
 }

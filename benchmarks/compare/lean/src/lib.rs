@@ -4,7 +4,9 @@
 #![recursion_limit = "256"]
 
 use compare_app::{GetCount, Hello, IncrementCount, options, shell};
-use leptos_wasi_lean::{App, Assets, IncomingRequest, ResponseOutparam};
+use leptos_wasi_lean::{
+    App, Assets, Hydration, IncomingRequest, ResponseOutparam,
+};
 use wasi::exports::wasi::http::incoming_handler::Guest;
 
 #[cfg(all(not(target_feature = "atomics"), target_family = "wasm"))]
@@ -30,7 +32,9 @@ fn app() -> App {
         Some(manifest) => app.split_manifest("/pkg", manifest),
         None => app,
     };
-    app.ssr(|| shell(options()))
+    // The same props as `<HydrationScripts>` in the shared shell.
+    app.external_hydration_scripts(&options(), Hydration::IslandsRouter, "")
+        .ssr(|| shell(options()))
 }
 
 thread_local! {

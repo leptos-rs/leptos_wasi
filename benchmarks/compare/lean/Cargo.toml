@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 compare-app = { path = "../app", features = ["ssr"] }
 leptos = { version = "=0.8.22", features = ["ssr"] }
-leptos-wasi-lean = { path = "../../..", features = ["meta", "nonce", "islands-router"] }
+leptos-wasi-lean = { path = "../../..", features = ["meta", "nonce", "islands-router", "external-hydration"] }
 talc = "5"
 wasi = "=0.14.7"
 

@@ -18,6 +18,7 @@ All off by default. A build without a feature compiles none of its code.
 | `islands` | Islands SSR (`leptos/islands`) |
 | `islands-router` | Client-side islands navigation; implies `islands` |
 | `tracing` | Request, server-function and render spans |
+| `external-hydration` | `App::external_hydration_scripts(..)`: the `<HydrationScripts>` bootstrap as a cacheable file instead of inline in every page. Needs the `vendor/leptos` patch |
 
 ## Request handling
 
@@ -183,6 +184,14 @@ the adapter column applies; set the host's own limits there.
 - **`vendor/leptos_meta`** is `leptos_meta` 0.8.7, injecting tags after the
   `<!--HEAD-->` marker without also searching the page for `</head>`, and
   looking for `<body` only after the head.
+
+- **`vendor/leptos`** is `leptos` 0.8.22 with one changed file,
+  `src/hydration/mod.rs`: `<HydrationScripts>` formats its bootstrap once
+  per process, and can serve one registered configuration as
+  `{root}/__leptos_hydration.{hash}.js` (the `external-hydration` feature).
+  Only an app that turns that feature on needs this patch. While the patch
+  is in place, `cargo update -p leptos` changes nothing: a newer `leptos`
+  has to be copied into `vendor/leptos` again with that file's changes.
 
 An app gets these only through the same `[patch.crates-io]` entries. The
 markup is unchanged.

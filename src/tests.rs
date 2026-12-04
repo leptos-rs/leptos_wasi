@@ -683,6 +683,61 @@ fn modes_shell() -> impl IntoView {
     }
 }
 
+/// Reads the location first in a scope that is gone before the render.
+#[component]
+fn ScopedLocation() -> impl IntoView {
+    use leptos_router::hooks::use_location;
+    let scope = Owner::new();
+    let _first = scope.with(use_location);
+    drop(scope);
+    let pathname = use_location().pathname;
+    view! { <p>{move || pathname.get()}</p> }
+}
+
+#[test]
+fn location_outlives_the_scope_that_first_read_it() {
+    let app = App::new().ssr(|| view! { <Router><ScopedLocation /></Router> });
+    let text = get(&app, "/here").text();
+    assert!(text.contains("<p>/here</p>"), "{text}");
+}
+
+/// A link whose target is only known once the data before it has loaded.
+/// A signal stands in for the resource: a `Resource` spawns onto state the
+/// parallel test threads share.
+#[component]
+fn LateLink() -> impl IntoView {
+    let user = RwSignal::new(None::<u32>);
+    let href = move || {
+        user.get()
+            .map_or_else(|| "/".to_owned(), |id| format!("/users/{id}"))
+    };
+    view! {
+        <Suspense fallback=|| "loading">
+            {Suspend::new(async move {
+                YieldOnce(false).await;
+                user.set(Some(42));
+            })}
+            <A href=href>"profile"</A>
+        </Suspense>
+    }
+}
+
+#[test]
+fn link_to_late_data_renders_the_loaded_target() {
+    use leptos_router::SsrMode;
+    let app = App::new().ssr(|| {
+        view! {
+            <Router>
+                <Routes fallback=|| "Not found">
+                    <Route path=path!("") view=LateLink ssr=SsrMode::Async />
+                </Routes>
+            </Router>
+        }
+    });
+    let text = get(&app, "/").text();
+    assert!(text.contains("href=\"/users/42\""), "{text}");
+}
+
 fn is_out_of_order(text: &str) -> bool {
     let fallback = text.find("loading");
     let template = text.find("<template");
@@ -948,6 +1003,113 @@ fn csp_header_carries_the_page_nonce() {
         Vec::<String>::new()
     );
     assert!(!cached.text().contains("nonce="), "{}", cached.text());
+}
+
+// The registration is process-wide, so this is the only test that makes one.
+#[cfg(feature = "external-hydration")]
+#[test]
+fn registered_hydration_scripts_are_external_and_others_stay_inline() {
+    fn options(name: &str) -> leptos::config::LeptosOptions {
+        leptos::config::LeptosOptions::builder()
+            .output_name(name)
+            .build()
+    }
+    let root = "https://example.test/café";
+    let app = App::new()
+        // Unservable root is ignored (stays inline and does not claim the slot).
+        .external_hydration_scripts(
+            &options("bad"),
+            Hydration::Full,
+            "relative/base",
+        )
+        .external_hydration_scripts(&options("ext"), Hydration::Full, root)
+        .ssr(move || {
+            view! {
+                <HydrationScripts options=options("bad") root="relative/base" />
+                <HydrationScripts options=options("ext") root=root />
+                <HydrationScripts options=options("other") />
+            }
+        });
+    let html = get(&app, "/").text();
+    let url = html
+        .split_once("src=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(url, _)| url.to_owned())
+        .expect("external script");
+    let hash = url
+        .strip_prefix("/caf%C3%A9/__leptos_hydration.")
+        .and_then(|rest| rest.strip_suffix(".js"))
+        .expect(&url);
+    assert_eq!(hash.len(), 16, "{url}");
+    assert_eq!(html.matches(" src=").count(), 1, "{html}");
+    // Each bootstrap names its own files: only the unregistered/unservable ones are inline.
+    assert!(html.contains("\"bad\""), "{html}");
+    assert!(!html.contains("\"ext\""), "{html}");
+    assert!(html.contains("\"other\""), "{html}");
+
+    // The `src` has no host, so whatever host `root` names, the browser asks
+    // the page's own origin, and sends the path exactly as emitted. Served
+    // without rendering the shell.
+    let cold = App::new().ssr(|| -> () { panic!("rendered the shell") });
+    let script = get(&cold, &url);
+    assert_eq!(script.status(), StatusCode::OK);
+    assert_eq!(
+        script.header(header::CACHE_CONTROL),
+        ["public, max-age=31536000, immutable"]
+    );
+    assert!(
+        script.text().contains("\"https://example.test/café\""),
+        "{}",
+        script.text()
+    );
+    assert!(script.text().contains("\"ext\""), "{}", script.text());
+    let with_host = format!("{root}/__leptos_hydration.{hash}.js");
+    assert!(leptos::hydration::external_hydration_script(&with_host).is_none());
+
+    // Any other name, an older build's hash included, is not the script.
+    let stale = get(&app, "/caf%C3%A9/__leptos_hydration.0000000000000000.js");
+    assert_eq!(stale.header(header::CACHE_CONTROL), Vec::<String>::new());
+}
+
+#[cfg(feature = "external-hydration")]
+#[test]
+fn external_hydration_root_serialization_and_rejection() {
+    use leptos::hydration::external_hydration_request_prefix as prefix;
+
+    for (root, expected) in [
+        ("", ""),
+        ("/base", "/base"),
+        ("/café", "/caf%C3%A9"),
+        ("/caf%C3%A9", "/caf%C3%A9"),
+        ("/my app", "/my%20app"),
+        ("https://example.test", ""),
+        ("https://example.test/base", "/base"),
+        ("https://example.test/café", "/caf%C3%A9"),
+        ("http://example.test:8080/app", "/app"),
+        ("//cdn.example.test/base", "/base"),
+    ] {
+        assert_eq!(prefix(root).as_deref(), Some(expected), "{root}");
+    }
+
+    for root in [
+        "/",
+        "relative",
+        "relative/base",
+        "/base?v=1",
+        "/base#frag",
+        "/a/../b",
+        "https://cdn.example.test//assets",
+        "https://cdn.example.test/",
+        "//cdn.example.test//assets",
+        "/a/./b",
+        "/base\\sub",
+        "https://",
+        "https://example.test?v=1",
+        "ftp://example.test/base",
+        "data:text/javascript,",
+    ] {
+        assert_eq!(prefix(root), None, "{root}");
+    }
 }
 
 const SPLIT_MANIFEST: &str =

@@ -62,7 +62,6 @@ use std::{
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
 const HTML: &str = "text/html; charset=utf-8";
-const HYDRATION_SCRIPT_PATH: &str = "/__leptos_hydration.js";
 
 /// A response body: already in memory, or produced over time.
 #[non_exhaustive]
@@ -247,6 +246,20 @@ enum Nonces {
     Plain,
     /// A nonce per page and this `Content-Security-Policy` template.
     Csp(&'static str),
+}
+
+/// What the shell's `<HydrationScripts>` hydrates, for
+/// [`App::external_hydration_scripts`].
+#[cfg(feature = "external-hydration")]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hydration {
+    /// The whole page: neither `islands` nor `islands_router` is set.
+    Full,
+    /// `islands=true`.
+    Islands,
+    /// `islands=true islands_router=true`.
+    IslandsRouter,
 }
 
 type Page = Box<dyn Fn(Mode) -> leptos::tachys::ssr::StreamBuilder>;
@@ -487,6 +500,38 @@ impl App {
         self
     }
 
+    /// Serves the `<HydrationScripts>` bootstrap as a cacheable file at
+    /// `{root}/__leptos_hydration.{hash}.js` instead of inlining ~13 KB of
+    /// static JS into every page. `options`, `hydration` and `root` must
+    /// match the shell's `<HydrationScripts>` props (`root` is `""` when
+    /// the prop is unset).
+    ///
+    /// The script is always requested from the page's own origin, at the
+    /// path of `root`: a host in `root` (a CDN for the JS and wasm files)
+    /// does not apply to it. A `root` whose path cannot be matched
+    /// reliably (relative, or with `.` segments, a query or a fragment)
+    /// is not registered and stays inline.
+    ///
+    /// One configuration per component instance: the first call wins, and
+    /// a `<HydrationScripts>` with different props keeps its inline script.
+    /// Needs `leptos` patched to `vendor/leptos`.
+    #[cfg(feature = "external-hydration")]
+    #[must_use]
+    pub fn external_hydration_scripts(
+        self,
+        options: &leptos::config::LeptosOptions,
+        hydration: Hydration,
+        root: &str,
+    ) -> Self {
+        leptos::hydration::register_external_hydration_script(
+            options,
+            !matches!(hydration, Hydration::Full),
+            matches!(hydration, Hydration::IslandsRouter),
+            root,
+        );
+        self
+    }
+
     /// Renders every other `GET` with this Leptos shell.
     #[must_use]
     pub fn ssr<V: IntoView + 'static>(
@@ -502,7 +547,6 @@ impl App {
         leptos_router::components::set_default_server_redirect(|path| {
             use_response().redirect(path);
         });
-        leptos::hydration::set_external_hydration_script(HYDRATION_SCRIPT_PATH);
         self
     }
 
@@ -666,29 +710,19 @@ impl App {
                 .with_status(StatusCode::METHOD_NOT_ALLOWED);
             return Some((reply, None));
         }
-        if path == HYDRATION_SCRIPT_PATH && self.page.is_some() {
-            let body = leptos::hydration::external_hydration_script_body()
-                .or_else(|| {
-                    let page = self.page.as_ref()?;
-                    let scope = Scope::new();
-                    scope.owner.with(|| {
-                        provide_context(RequestUrl::new("/"));
-                        let _ = page(Mode::InOrder);
-                    });
-                    leptos::hydration::external_hydration_script_body()
-                });
-            if let Some(body) = body {
-                let mut reply = Reply::new(
-                    StatusCode::OK,
-                    "text/javascript; charset=utf-8",
-                    Bytes::from_static(body.as_bytes()),
-                );
-                reply.headers.insert(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=3600"),
-                );
-                return Some((reply, None));
-            }
+        #[cfg(feature = "external-hydration")]
+        if let Some(body) = leptos::hydration::external_hydration_script(path) {
+            let mut reply = Reply::new(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(body.as_bytes()),
+            );
+            // The URL carries a hash of the body.
+            reply.headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+            return Some((reply, None));
         }
         for (prefix, assets) in &self.assets {
             if let Some(rest) = path.strip_prefix(prefix)

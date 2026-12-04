@@ -894,6 +894,7 @@ dependencies = [
  "leptos",
  "leptos_macro",
  "leptos_router",
+ "memchr",
  "server_fn",
  "wasi",
 ]

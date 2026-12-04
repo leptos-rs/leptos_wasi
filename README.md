@@ -149,7 +149,7 @@ pay for it.
 |---|---|
 | `src/` | The adapter |
 | `host/` | The custom Wasmtime host |
-| `vendor/` | Patched `leptos_meta`, `leptos_router` and `tachys` |
+| `vendor/` | Patched `leptos`, `leptos_meta`, `leptos_router` and `tachys` |
 | `examples/` | `islands` and `hydrate` example apps |
 | `benchmarks/` | Same-app comparison, host benchmarks and the benchmark guest |
 | `docs/` | Guides and full benchmark results |

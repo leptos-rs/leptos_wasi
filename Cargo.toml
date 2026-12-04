@@ -29,6 +29,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"], optio
 meta = ["dep:leptos_meta"]
 # `App::nonce` and `App::csp`: a per-page CSP nonce.
 nonce = ["leptos/nonce"]
+# `App::external_hydration_scripts`: the `<HydrationScripts>` bootstrap as a
+# cacheable file. Needs `leptos` patched to `vendor/leptos`.
+external-hydration = []
 # Islands SSR: `#[island]` components render `<leptos-island>` markers.
 islands = ["leptos/islands"]
 # Client-side islands navigation: branch markers in SSR output, and an
