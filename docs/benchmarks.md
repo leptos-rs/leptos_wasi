@@ -49,6 +49,12 @@ lazy `#[island]` counter (`get_count`, `increment_count`), an `/about` page
 for `islands-router` navigation, a JSON `hello` server function and split
 browser wasm. All five servers run the same crate.
 
+These tables were measured before the
+[mailbox](optimizations.md#mailbox-no-host-calls-for-ready-responses) and
+[one-scan `<head>`](optimizations.md#one-scan-of-head) changes, which make
+the lean pages 20–35% faster on the custom host. Only the custom host was
+re-measured for those changes.
+
 ### Counter page, req/s
 
 | Server | 4 CPUs | 1 CPU |
@@ -94,10 +100,11 @@ Peak RSS on 4 CPUs: Axum 13 MiB, ntex 19 MiB, each Wasmtime server about
 - **Server functions:** the custom host does 55–70% of Axum and ntex.
 - **Static files:** the custom host serves `/pkg` natively (`--assets`), so
   its row measures the host, not Leptos.
-- **Open regression:** on `wasmtime serve` the lean adapter renders pages
-  7–10% slower than the original. `leptos_meta` is about a third of it
-  (one CPU: original 5,813, lean 5,081, lean without `.meta()` 5,330). Lean
-  is faster than the original on server functions, JSON and static files.
+- **Open regression:** on `wasmtime serve` the lean adapter rendered pages
+  7–10% slower than the original in this run. The
+  [one-scan `<head>`](optimizations.md#one-scan-of-head) change narrowed it
+  to about 7% on the counter page. Lean is faster than the original on
+  server functions, JSON and static files.
 
 Raw data: [`results/4cpu`](../benchmarks/compare/results/4cpu),
 [`results/1cpu`](../benchmarks/compare/results/1cpu).

@@ -37,6 +37,8 @@ wasi = "=0.14.7"
 [patch.crates-io]
 leptos_router = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
 tachys = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
+# Only for apps that use `App::meta`: injects tags with one scan of <head>.
+leptos_meta = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
 
 [profile.release]
 opt-level = 3

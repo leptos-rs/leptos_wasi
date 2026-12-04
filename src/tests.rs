@@ -1027,6 +1027,27 @@ fn split_preloads_carry_the_nonce() {
     assert!(!html.contains(&format!("crossorigin=\"{nonce}\"")));
 }
 
+#[test]
+fn rewrite_fixes_crossorigin_only_until_head_ends() {
+    let mut rewrite = Rewrite {
+        split: None,
+        crossorigin: Some(("crossorigin=\"n\"".into(), "nonce=\"n\"".into())),
+        nonce: Some("n".into()),
+    };
+    assert_eq!(
+        rewrite.chunk("<a crossorigin=\"n\"><b crossorigin=\"n\">".into()),
+        "<a nonce=\"n\"><b nonce=\"n\">"
+    );
+    assert_eq!(
+        rewrite.chunk("crossorigin=\"n\"</head>crossorigin=\"n\"".into()),
+        "nonce=\"n\"</head>crossorigin=\"n\""
+    );
+    assert_eq!(
+        rewrite.chunk("crossorigin=\"n\"".into()),
+        "crossorigin=\"n\""
+    );
+}
+
 #[cfg(feature = "islands-router")]
 fn islands_router_shell() -> impl IntoView {
     let navigation =

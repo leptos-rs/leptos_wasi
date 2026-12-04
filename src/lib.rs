@@ -874,29 +874,54 @@ struct Rewrite {
 }
 
 impl Rewrite {
-    fn chunk(&mut self, mut chunk: String) -> String {
+    /// Applies every edit in one scan of `<head>` and at most one copy.
+    fn chunk(&mut self, chunk: String) -> String {
         // The first chunk holds `<head>`; lazy modules requested later
         // (inside `<Suspense>`) get no preload link.
-        if let Some((split, prefetch)) = self.split.take() {
-            let links = split.links(&prefetch, self.nonce.as_deref());
-            chunk = split::insert_before_head_end(chunk, &links);
+        let links = self
+            .split
+            .take()
+            .map(|(split, prefetch)| {
+                split.links(&prefetch, self.nonce.as_deref())
+            })
+            .filter(|links| !links.is_empty());
+        if links.is_none() && self.crossorigin.is_none() {
+            return chunk;
         }
+        let head_end = memchr::memmem::find(chunk.as_bytes(), b"</head>");
+        let mut out: Option<String> = None;
+        let mut copied = 0;
         // `HydrationScripts` belongs in `<head>`: once it has ended, the
         // rest of the page is not scanned.
         if let Some((wrong, right)) = &self.crossorigin {
-            let head_end = chunk.find("</head>");
-            let end = head_end.unwrap_or(chunk.len());
-            if chunk[..end].contains(wrong.as_str()) {
-                let mut fixed = chunk[..end].replace(wrong.as_str(), right);
-                fixed.push_str(&chunk[end..]);
-                chunk = fixed;
+            let head = &chunk.as_bytes()[..head_end.unwrap_or(chunk.len())];
+            for at in memchr::memmem::find_iter(head, wrong.as_bytes()) {
+                splice(&mut out, chunk.len(), &chunk[copied..at], right);
+                copied = at + wrong.len();
             }
             if head_end.is_some() {
                 self.crossorigin = None;
             }
         }
-        chunk
+        if let (Some(links), Some(at)) = (links, head_end) {
+            splice(&mut out, chunk.len(), &chunk[copied..at], &links);
+            copied = at;
+        }
+        match out {
+            Some(mut out) => {
+                out.push_str(&chunk[copied..]);
+                out
+            }
+            None => chunk,
+        }
     }
+}
+
+/// Appends `kept` then `insert` to the rewritten chunk, starting it if needed.
+fn splice(out: &mut Option<String>, capacity: usize, kept: &str, insert: &str) {
+    let out = out.get_or_insert_with(|| String::with_capacity(capacity + 256));
+    out.push_str(kept);
+    out.push_str(insert);
 }
 
 fn internal_error() -> Reply {

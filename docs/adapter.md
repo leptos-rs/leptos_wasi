@@ -180,6 +180,9 @@ the adapter column applies; set the host's own limits there.
   futures during SSR.
 - **`vendor/tachys`** is `tachys` 0.2.19, formatting each `islands-router`
   branch marker's type name once per thread instead of on every render.
+- **`vendor/leptos_meta`** is `leptos_meta` 0.8.7, injecting tags after the
+  `<!--HEAD-->` marker without also searching the page for `</head>`, and
+  looking for `<body` only after the head.
 
 An app gets these only through the same `[patch.crates-io]` entries. The
 markup is unchanged.

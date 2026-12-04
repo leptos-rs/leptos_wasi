@@ -83,20 +83,3 @@ impl Split {
         links
     }
 }
-
-/// Inserts `links` before the first `</head>`, if there is one.
-pub(crate) fn insert_before_head_end(chunk: String, links: &str) -> String {
-    if links.is_empty() {
-        return chunk;
-    }
-    match chunk.find("</head>") {
-        Some(at) => {
-            let mut out = String::with_capacity(chunk.len() + links.len());
-            out.push_str(&chunk[..at]);
-            out.push_str(links);
-            out.push_str(&chunk[at..]);
-            out
-        }
-        None => chunk,
-    }
-}

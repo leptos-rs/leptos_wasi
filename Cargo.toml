@@ -17,7 +17,8 @@ http = "1"
 http-body-util = "0.1"
 leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
 leptos_router = { version = "=0.8.17", features = ["ssr"] }
-leptos_meta = { version = "0.8", features = ["ssr"], optional = true }
+leptos_meta = { version = "=0.8.7", features = ["ssr"], optional = true }
+memchr = "2"
 server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
 wasi = "=0.14.7"
@@ -103,6 +104,7 @@ members = [".", "benchmarks/guest"]
 exclude = ["vendor"]
 
 [patch.crates-io]
+leptos_meta = { path = "vendor/leptos_meta" }
 leptos_router = { path = "vendor/leptos_router" }
 tachys = { path = "vendor/tachys" }
 

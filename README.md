@@ -26,6 +26,11 @@ split browser assets.
 | Lean, `wasmtime serve` | 19,886 | 5,081 |
 | Lean, custom host | 31,128 | 7,780 |
 
+This run came before the mailbox ABI and the one-scan `<head>` change. The
+`<head>` change makes the counter page 20–24% faster on the custom host; the
+other servers were not re-measured
+([optimizations](docs/optimizations.md#one-scan-of-head)).
+
 Server functions, JSON, static files, latency and memory are covered in
 [docs/benchmarks.md](docs/benchmarks.md). A browser recording of the app on
 all five servers is on
@@ -51,6 +56,8 @@ wasi = "=0.14.7"
 [patch.crates-io]
 leptos_router = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
 tachys = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
+# Only for apps that use `App::meta`.
+leptos_meta = { git = "https://github.com/codeitlikemiley/leptos_wasi", branch = "ultra" }
 ```
 
 ```rust
@@ -140,7 +147,7 @@ pay for it.
 |---|---|
 | `src/` | The adapter |
 | `host/` | The custom Wasmtime host |
-| `vendor/` | Patched `leptos_router` and `tachys` |
+| `vendor/` | Patched `leptos_meta`, `leptos_router` and `tachys` |
 | `examples/` | `islands` and `hydrate` example apps |
 | `benchmarks/` | Same-app comparison, host benchmarks and the benchmark guest |
 | `docs/` | Guides and full benchmark results |

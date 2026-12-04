@@ -13,11 +13,12 @@ leptos = { version = "=0.8.22", features = ["ssr"] }
 leptos-wasi-lean = { path = "../../..", features = ["meta", "nonce", "islands-router"] }
 wasi = "=0.14.7"
 
-# Own workspace: the lean adapter patches leptos_router and tachys, and the
-# stock servers must not see those patches.
+# Own workspace: the lean adapter patches leptos_meta, leptos_router and
+# tachys, and the stock servers must not see those patches.
 [workspace]
 
 [patch.crates-io]
+leptos_meta = { path = "../../../vendor/leptos_meta" }
 leptos_router = { path = "../../../vendor/leptos_router" }
 tachys = { path = "../../../vendor/tachys" }
 

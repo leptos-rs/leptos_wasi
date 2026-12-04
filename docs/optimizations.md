@@ -95,6 +95,44 @@ Leptos' `islands-router` branch markers formatted a type name into a new
 The markers themselves still cost about 33% of render time (8.3 → 11.0 µs
 before the patch), so the feature is opt-in.
 
+### One scan of `<head>`
+
+The comparison app's `<head>` is about 13 KB, nearly all of it the inline
+islands script from `HydrationScripts`. Each page searched it for `</head>`
+up to four times: twice in `leptos_meta`, once to add the split-wasm
+preload links and once to move the CSP nonce out of `crossorigin`, which
+then ran `contains` and `replace` over the same bytes. In wasm one
+`str::find("</head>")` over it takes 7.6 µs (3.2 µs native).
+
+- `vendor/leptos_meta` (0.8.7) inserts tags after the `<!--HEAD-->` marker
+  that `<MetaTags/>` writes without also searching for `</head>`, and looks
+  for `<body` only after the head.
+- The adapter makes both of its edits in one `memchr::memmem` scan of the
+  head and at most one copy.
+
+The HTML is byte-identical apart from the per-build `TypeId`s in branch
+markers. Custom host, median of 5 rounds, req/s
+([`ab-custom-host.sh`](../benchmarks/compare/ab-custom-host.sh)):
+
+| Endpoint | 1 CPU before | 1 CPU after | Change | 4 CPUs before | 4 CPUs after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| Counter page | 6,860 | 8,514 | +24.1% | 27,991 | 33,725 | +20.5% |
+| About page | 9,947 | 13,117 | +31.9% | 39,533 | 52,678 | +33.3% |
+| Islands-router nav | 9,903 | 13,157 | +32.9% | 39,310 | 52,854 | +34.5% |
+| `get_count` | 51,661 | 51,552 | −0.2% | 179,335 | 180,402 | +0.6% |
+| `increment_count` | 43,501 | 43,633 | +0.3% | 146,922 | 146,543 | −0.3% |
+| `hello` (JSON) | 87,502 | 85,807 | −1.9% | 354,520 | 370,969 | +4.6% |
+| Static `counter.js` | 80,243 | 77,915 | −2.9% | 296,450 | 291,878 | −1.5% |
+
+Server functions and static files don't render a page, so they don't
+change; static files never enter the guest. On `wasmtime serve` (1 CPU,
+median of 3) the counter page went from 4,868 to 5,237 req/s; the original
+leptos_wasi does 5,600 in the same run.
+
+Raw data:
+[`head-scan-custom-host-1cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-1cpu.csv),
+[`head-scan-custom-host-4cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-4cpu.csv).
+
 ### Optional features at zero cost
 
 | Feature | Cost when off | Cost when on |
@@ -247,10 +285,10 @@ patch onto the round 3 adapter took uncached SSR on the custom host from
 
 ## Open
 
-- On `wasmtime serve`, this adapter renders the comparison app's pages
-  7–10% slower than the original leptos_wasi. `leptos_meta` explains about a
-  third (5,081 → 5,330 req/s without `.meta()`, one CPU); the rest is not
-  explained yet. On the custom host the same pages run 46–78% faster than
-  the original on `wasmtime serve`.
+- On `wasmtime serve`, this adapter renders the comparison app's counter
+  page about 7% slower than the original leptos_wasi (5,237 against 5,600
+  req/s, one CPU), down from 13% before the
+  [one-scan `<head>`](#one-scan-of-head) change. The rest is not explained
+  yet.
 - Routed SSR still costs about 7.8 µs against 0.9 µs without a router,
   mostly reactive owner setup and teardown.

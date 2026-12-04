@@ -1,6 +1,6 @@
 # Stock Leptos servers for the shared compare app. The ntex server and the
 # lean servers are separate workspaces: ntex switches the app's server
-# function backend, and lean patches leptos_router and tachys.
+# function backend, and lean patches leptos_meta, leptos_router and tachys.
 [workspace]
 resolver = "3"
 members = ["app", "axum", "wasi"]
