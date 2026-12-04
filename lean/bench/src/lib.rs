@@ -2,8 +2,8 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header::SET_COOKIE};
 use leptos::prelude::*;
 use leptos_router::{
-    components::{Route, Router, Routes},
     SsrMode,
+    components::{Route, Router, Routes},
     path,
 };
 use leptos_wasi_lean::{
