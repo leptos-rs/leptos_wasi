@@ -327,6 +327,14 @@ child, so the example keeps a sibling after its nav island.
 **Bench:** SSR `/` (OutOfOrder) and an `/async` route; existing paths
 gated.
 
+**Outcome:** the mode comes from the route lookup the 404 check already
+does. Pages now render out of order by default, as in Leptos, and
+`App::mode` sets the mode without a router. `PartiallyBlocked` renders as
+`OutOfOrder`, as in Leptos 0.8. Cached pages and islands-router
+navigations render in order. The gate against Phase 6 passes on every path
+(`phase7-ab-1thread.csv`); the same page as `Async` is about 5% slower
+than `/`, from collecting it into one chunk (`phase7-async-1thread.csv`).
+
 ### Phase 8: tracing and hardening
 
 - **Feature `tracing`:** request and render spans. Compiled out when the

@@ -3,6 +3,7 @@ use http::{HeaderValue, StatusCode, header::SET_COOKIE};
 use leptos::prelude::*;
 use leptos_router::{
     components::{Route, Router, Routes},
+    SsrMode,
     path,
 };
 use leptos_wasi_lean::{
@@ -82,6 +83,7 @@ pub fn App() -> impl IntoView {
             <Routes fallback=|| "Not found">
                 <Route path=path!("") view=Home />
                 <Route path=path!("cached") view=Home />
+                <Route path=path!("async") view=Home ssr=SsrMode::Async />
                 <Route path=path!("slow") view=Slow />
                 <Route path=path!("old") view=Old />
                 <Route path=path!("teapot") view=Teapot />

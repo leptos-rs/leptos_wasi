@@ -225,6 +225,7 @@ pub struct App {
     split: Option<Split>,
     cached: RefCell<Vec<(&'static str, Option<Bytes>)>>,
     routes: OnceCell<Option<Table>>,
+    mode: Mode,
 }
 
 impl Default for App {
@@ -251,7 +252,16 @@ impl App {
             split: None,
             cached: RefCell::new(Vec::new()),
             routes: OnceCell::new(),
+            mode: Mode::OutOfOrder,
         }
+    }
+
+    /// How a page renders when no route sets a mode: in an app without a
+    /// `<Router>`, and for unmatched paths. Defaults to
+    /// [`Mode::OutOfOrder`], as in Leptos.
+    pub fn mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
     }
 
     pub fn request_headers(mut self, mode: RequestHeaders) -> Self {
@@ -561,10 +571,18 @@ impl App {
             ));
         }
         let shell = self.shell.as_ref()?;
-        let unmatched = slot.is_none()
-            && self
-                .route_table()
-                .is_some_and(|table| table.find(path).is_none());
+        let found = slot
+            .is_none()
+            .then(|| self.route_table().map(|table| table.find(path)))
+            .flatten();
+        let unmatched = matches!(found, Some(None));
+        // A cached page is collected anyway: in order, without the
+        // out-of-order templates and scripts.
+        let mode = match (slot, found) {
+            (Some(_), _) => Mode::InOrder,
+            (None, Some(Some(mode))) => mode,
+            (None, _) => self.mode,
+        };
         let status = if unmatched {
             StatusCode::NOT_FOUND
         } else {
@@ -580,6 +598,15 @@ impl App {
         #[cfg(feature = "islands-router")]
         let navigation =
             slot.is_none() && request::has_header("islands-router");
+        // The islands router swaps in the whole page, so it gets no
+        // fallbacks or out-of-order templates.
+        #[cfg(feature = "islands-router")]
+        let mode = if navigation && mode == Mode::OutOfOrder {
+            Mode::InOrder
+        } else {
+            mode
+        };
+        let out_of_order = mode == Mode::OutOfOrder;
         let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
             #[cfg(feature = "islands-router")]
@@ -606,16 +633,19 @@ impl App {
             if self.meta {
                 let (meta, output) = leptos_meta::ServerMetaContext::new();
                 provide_context(meta);
-                let page = render(shell());
+                let page = render(shell(), out_of_order);
                 return futures::future::Either::Right(
                     futures::stream::once(output.inject_meta_context(page))
                         .flatten(),
                 );
             }
             #[cfg(feature = "meta")]
-            return futures::future::Either::Left(render(shell()));
+            return futures::future::Either::Left(render(
+                shell(),
+                out_of_order,
+            ));
             #[cfg(not(feature = "meta"))]
-            render(shell())
+            render(shell(), out_of_order)
         });
         #[cfg(not(feature = "nonce"))]
         let page_nonce: Option<String> = None;
@@ -642,11 +672,12 @@ impl App {
                     .headers
                     .insert(header::CONTENT_SECURITY_POLICY, policy);
             }
-            reply.body = match rewrite {
-                None => Body::Stream(Box::pin(html.map(Bytes::from))),
-                Some(mut rewrite) => Body::Stream(Box::pin(
-                    html.map(move |chunk| Bytes::from(rewrite.chunk(chunk))),
-                )),
+            reply.body = if mode == Mode::Async {
+                // One chunk once everything has loaded, so headers set by
+                // resources still apply.
+                page_body(futures::stream::once(html.collect()), rewrite)
+            } else {
+                page_body(html, rewrite)
             };
             return Some((reply, Some(scope)));
         };
@@ -671,13 +702,36 @@ impl App {
     }
 }
 
-/// In-order HTML; with `islands-router`, with the branch markers the
-/// islands router diffs against.
-fn render(view: impl IntoView) -> leptos::tachys::ssr::StreamBuilder {
+/// The page's HTML stream; with `islands-router`, with the branch markers
+/// the islands router diffs against.
+fn render(
+    view: impl IntoView,
+    out_of_order: bool,
+) -> leptos::tachys::ssr::StreamBuilder {
     #[cfg(feature = "islands-router")]
-    return view.to_html_stream_in_order_branching();
+    return if out_of_order {
+        view.to_html_stream_out_of_order_branching()
+    } else {
+        view.to_html_stream_in_order_branching()
+    };
     #[cfg(not(feature = "islands-router"))]
-    view.to_html_stream_in_order()
+    if out_of_order {
+        view.to_html_stream_out_of_order()
+    } else {
+        view.to_html_stream_in_order()
+    }
+}
+
+fn page_body(
+    html: impl Stream<Item = String> + 'static,
+    rewrite: Option<Rewrite>,
+) -> Body {
+    match rewrite {
+        None => Body::Stream(Box::pin(html.map(Bytes::from))),
+        Some(mut rewrite) => Body::Stream(Box::pin(
+            html.map(move |chunk| Bytes::from(rewrite.chunk(chunk))),
+        )),
+    }
 }
 
 /// Per-page edits to the rendered HTML, only built when a feature needs one.

@@ -48,8 +48,21 @@ streamed page they must run before the first flush.
 - **`HEAD`** is answered as `GET` without a body.
 - **404.** The route table is discovered from the shell on the first page
   request; a path no route matches gets the router fallback with 404.
-  `validate_routes()` discovers it at startup and reports duplicate routes and
-  `SsrMode::Static` routes, which this adapter does not serve.
+  `validate_routes()` discovers it at startup and reports duplicate routes
+  (including params that differ only by name) and `SsrMode::Static` routes,
+  which this adapter does not serve; both answer 404.
+- **Route modes.** Each route renders in its `ssr=SsrMode::…`:
+  - `OutOfOrder` (default) and `PartiallyBlocked`: Suspense fallbacks first,
+    resolved parts later as `<template>` plus an inline script with the page
+    nonce. Leptos 0.8 treats `PartiallyBlocked` the same way.
+  - `InOrder`: the page streams in document order and waits at each
+    Suspense.
+  - `Async`: one write once everything has loaded, so status and headers set
+    by resources still apply.
+
+  `App::mode(mode)` sets the mode for apps without a `<Router>` and for
+  unmatched paths. Pages in `cache_ssr` are rendered in order. The mode comes
+  from the route lookup the 404 check already does, so it costs nothing.
 - **Form redirects.** A successful server function called by an HTML form
   (`Accept: text/html`, a `Referer`, no `Location` of its own) answers 302 to
   the referring path. Every redirect `Location` from a server function is
@@ -127,8 +140,8 @@ navigation (`IslandsRouterNavigation` in context); the app renders
 `<HydrationScripts options islands=true islands_router=true/>`. The check
 is one `fields.has` (3 host calls with the `headers` handle and its drop),
 not a copy of the headers, and only on uncached pages; without the
-feature it is compiled out. Pages are always rendered in order, so
-navigations get no Suspense fallbacks or out-of-order templates.
+feature it is compiled out. Navigations to an out-of-order route are
+rendered in order, so they get no Suspense fallbacks or templates.
 
 The feature is not free: Leptos' branch markers (`<!--bo-TypeId(…)-->`,
 formatted per branch) make native SSR about 33% slower (8.3 → 11.0 µs for

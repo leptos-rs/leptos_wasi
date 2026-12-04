@@ -488,6 +488,133 @@ fn routes_validate() {
     assert!(app().validate_routes().is_ok());
 }
 
+/// Pending once, so `<Suspense>` takes its async path.
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// A suspended part that sets the status once it loads.
+#[component]
+fn Late() -> impl IntoView {
+    view! {
+        <Suspense fallback=|| "loading">
+            {Suspend::new(async {
+                YieldOnce(false).await;
+                use_response().set_status(StatusCode::CREATED);
+                view! { <b>"late"</b> }
+            })}
+        </Suspense>
+    }
+}
+
+fn modes_shell() -> impl IntoView {
+    use leptos_router::SsrMode;
+    view! {
+        <Router>
+            <Routes fallback=|| "Not found">
+                <Route path=path!("ooo") view=Late />
+                <Route path=path!("blocked") view=Late ssr=SsrMode::PartiallyBlocked />
+                <Route path=path!("inorder") view=Late ssr=SsrMode::InOrder />
+                <Route path=path!("async") view=Late ssr=SsrMode::Async />
+            </Routes>
+        </Router>
+    }
+}
+
+fn is_out_of_order(text: &str) -> bool {
+    let fallback = text.find("loading");
+    let template = text.find("<template");
+    let late = text.find("<b>late</b>");
+    fallback.is_some() && template.is_some() && late > template
+}
+
+#[test]
+fn out_of_order_routes_stream_the_fallback_first() {
+    let app = App::new().ssr(modes_shell);
+    for target in ["/ooo", "/blocked"] {
+        let text = get(&app, target).text();
+        assert!(is_out_of_order(&text), "{target}: {text}");
+    }
+}
+
+#[test]
+fn in_order_route_waits_in_place() {
+    let text = get(&App::new().ssr(modes_shell), "/inorder").text();
+    assert!(text.contains("<b>late</b>"), "{text}");
+    assert!(!text.contains("loading") && !text.contains("<template"));
+}
+
+#[test]
+fn async_route_is_one_write_with_late_headers() {
+    let out = get(&App::new().ssr(modes_shell), "/async");
+    let text = out.text();
+    assert!(text.contains("<b>late</b>"), "{text}");
+    assert!(!text.contains("loading") && !text.contains("<template"));
+    assert_eq!(out.writes.len(), 1);
+    assert_eq!(out.status(), StatusCode::CREATED);
+}
+
+#[test]
+fn app_mode_applies_without_a_router() {
+    let flat = || view! { <Late /> };
+    assert!(is_out_of_order(&get(&App::new().ssr(flat), "/").text()));
+    let text = get(&App::new().mode(Mode::InOrder).ssr(flat), "/").text();
+    assert!(text.contains("<b>late</b>") && !text.contains("<template"));
+}
+
+#[test]
+fn cached_page_renders_in_order() {
+    let app = App::new().cache_ssr(&["/ooo"]).ssr(modes_shell);
+    for _ in 0..2 {
+        let text = get(&app, "/ooo").text();
+        assert!(text.contains("<b>late</b>") && !text.contains("<template"));
+    }
+}
+
+#[test]
+fn route_validation_rejects_static_and_duplicate_routes() {
+    use leptos_router::{SsrMode, static_routes::StaticRoute};
+    let shell = || {
+        view! {
+            <Router>
+                <Routes fallback=|| "Not found">
+                    <Route path=path!("users/:id") view=|| "a" />
+                    <Route path=path!("users/:name") view=|| "b" />
+                    <Route
+                        path=path!("blog")
+                        view=|| "c"
+                        ssr=SsrMode::Static(StaticRoute::new())
+                    />
+                </Routes>
+            </Router>
+        }
+    };
+    let errors = App::new().ssr(shell).validate_routes().err().unwrap();
+    assert_eq!(
+        errors,
+        [
+            RouteError::Duplicate("/users/:param".into()),
+            RouteError::Static("/blog".into()),
+        ]
+    );
+    let app = App::new().ssr(shell);
+    assert_eq!(get(&app, "/blog").status(), StatusCode::NOT_FOUND);
+    assert_eq!(without_branch_markers(&get(&app, "/users/1").text()), "a");
+}
+
 #[test]
 fn page_request_reads_no_headers() {
     let request = Fake::new("");
@@ -754,7 +881,7 @@ fn islands_router_shell() -> impl IntoView {
         use_context::<leptos::hydration::IslandsRouterNavigation>().is_some();
     view! {
         <p>{if navigation { "navigation" } else { "full" }}</p>
-        <Suspense fallback=|| "loading">{|| "ready"}</Suspense>
+        <Late />
     }
 }
 
@@ -777,14 +904,14 @@ fn islands_router_navigation_is_detected_with_one_probe() {
 
 #[cfg(feature = "islands-router")]
 #[test]
-fn islands_router_full_request_renders_as_before() {
+fn islands_router_full_request_streams_out_of_order() {
     let app = App::new().ssr(islands_router_shell);
     let request = Fake::new("");
     let out = call(&app, Method::GET, "/", &request);
     let text = out.text();
     assert!(text.contains("<p>full</p>"), "{text}");
     assert!(
-        !text.contains("loading") && !text.contains("<template"),
+        text.contains("loading") && text.contains("<template"),
         "{text}"
     );
     assert_eq!(request.header_reads.get(), 0);
