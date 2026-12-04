@@ -224,3 +224,13 @@ path (plain URL fast path, no per-route memos or loader futures during SSR).
 The workspace uses it through `[patch.crates-io]`; an application that depends
 on this crate needs the same patch entry to get the routed-SSR gain. See
 `RESULTS.md`, round 5.
+
+## Patched tachys
+
+`vendor/tachys` is `tachys` 0.2.19 with one change: with `islands-router`,
+each `AnyView` branch marker formatted its `TypeId` into a new `String` on
+every render. The vendored copy formats each type once per thread and reuses
+it; the marker text is unchanged. Builds without `islands-router` are
+unaffected. Routed SSR with `islands-router` (native `ssr_cost`): 10.9 →
+9.3 µs/request. Islands example on the custom host (`ab1.sh`, 5 rounds):
+`/` +4.1%, `/about` +3.3%. Apps need the same `[patch.crates-io]` entry.

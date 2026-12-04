@@ -307,6 +307,20 @@ fn without_branch_markers(html: &str) -> String {
     out
 }
 
+#[cfg(feature = "islands-router")]
+#[test]
+fn branch_markers_keep_the_type_id_format() {
+    // The vendored tachys caches these ids; the client compares them.
+    let text = get(&app(), "/teapot").text();
+    let id = format!("{:?}", std::any::TypeId::of::<()>());
+    assert!(id.starts_with("TypeId(0x"), "{id}");
+    assert!(text.contains("<!--bo-TypeId(0x"), "{text}");
+    assert_eq!(
+        text.matches("<!--bo-").count(),
+        text.matches("<!--bc-").count()
+    );
+}
+
 #[test]
 fn nested_route_sees_params_query_and_matched_path() {
     let out = get(&app(), "/teams/red/members/7?tab=open");
