@@ -169,9 +169,27 @@ pub(crate) fn use_router() -> RouterContext {
 /// Returns the current [`Location`], which contains reactive variables
 #[track_caller]
 pub fn use_location() -> Location {
-    let RouterContext { location, .. } =
-        use_context().expect("Tried to access Location outside a <Router>.");
+    let RouterContext {
+        location,
+        #[cfg(feature = "ssr")]
+        current_url,
+        #[cfg(feature = "ssr")]
+        state,
+        ..
+    } = use_context().expect("Tried to access Location outside a <Router>.");
+    #[cfg(not(feature = "ssr"))]
+    return location;
+    #[cfg(feature = "ssr")]
     location
+        .get_or_init(|| {
+            let state = state.get_or_init(|| {
+                reactive_graph::signal::ArcRwSignal::new(
+                    crate::location::State::new(None),
+                )
+            });
+            Location::new(current_url.read_only(), state.read_only())
+        })
+        .clone()
 }
 
 pub(crate) type RawParamsMap = ArcMemo<ParamsMap>;

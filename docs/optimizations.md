@@ -133,6 +133,47 @@ Raw data:
 [`head-scan-custom-host-1cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-1cpu.csv),
 [`head-scan-custom-host-4cpu.csv`](../benchmarks/compare/results/head-scan-custom-host-4cpu.csv).
 
+### SIMD128, `talc`, external `HydrationScripts`, and lighter SSR router
+
+Four further changes were kept after one-by-one 1-CPU A/B probing on the
+comparison app:
+
+- **Wasm SIMD128** (`.cargo/config.toml` sets `-C target-feature=+simd128`
+  for `wasm32-wasip2`): Wasmtime compiles SIMD128 to native SSE/AVX.
+  1-CPU A/B: counter +6.9%, about +13.1%, islands-router nav +15.5%.
+- **`talc` wasm allocator** (`benchmarks/compare/lean` sets
+  `talc::wasm::WasmDynamicTalc` as `#[global_allocator]` on single-threaded
+  wasm): replaces `std`'s `dlmalloc`. 1-CPU A/B on top of SIMD128: counter
+  +15.6%, about +12.2%.
+- **Cached + external `HydrationScripts`** (`vendor/leptos` caches the
+  formatted bootstrap JS once per process via `OnceLock` and supports
+  `<script type="module" src="/__leptos_hydration.js">`; `App::ssr` registers
+  and serves that static JS route): avoids formatting and copying ~13 KB of
+  inline JS into every `<head>`. 1-CPU A/B on top of `talc`: counter +31.4%,
+  about +47.0%, islands-router nav +35.8%.
+- **Lighter SSR router** (`vendor/leptos_router` builds `Location` and
+  `State` lazily via `OnceLock` in `RouterContext` on SSR, skips the no-op
+  redirect hook, and resolves `<A>` statically on SSR without an `ArcMemo`
+  per link): 1-CPU A/B on top of external `HydrationScripts`: counter +8.7%,
+  about +16.6%, islands-router nav +16.2%.
+
+Combined custom host A/B against post-PR #60 `ultra`, median of 5 rounds,
+req/s ([`ab-custom-host.sh`](../benchmarks/compare/ab-custom-host.sh)):
+
+| Endpoint | 1 CPU before | 1 CPU after | Change | 4 CPUs before | 4 CPUs after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| Counter page | 8,137 | 13,768 | +69.2% | 29,320 | 46,642 | +59.1% |
+| About page | 12,129 | 23,429 | +93.2% | 42,623 | 79,063 | +85.5% |
+| Islands-router nav | 12,298 | 22,988 | +86.9% | 42,254 | 76,807 | +81.8% |
+| `get_count` | 50,105 | 49,578 | −1.1% | 154,216 | 157,138 | +1.9% |
+| `increment_count` | 41,474 | 40,990 | −1.2% | 124,592 | 129,392 | +3.9% |
+| `hello` (JSON) | 84,913 | 84,321 | −0.7% | 278,597 | 286,244 | +2.7% |
+| Static `counter.js` | 73,875 | 75,342 | +2.0% | 238,161 | 240,918 | +1.2% |
+
+Raw data:
+[`ultra-probe-custom-host-1cpu.csv`](../benchmarks/compare/results/ultra-probe-custom-host-1cpu.csv),
+[`ultra-probe-custom-host-4cpu.csv`](../benchmarks/compare/results/ultra-probe-custom-host-4cpu.csv).
+
 ### Optional features at zero cost
 
 | Feature | Cost when off | Cost when on |
@@ -282,6 +323,8 @@ patch onto the round 3 adapter took uncached SSR on the custom host from
 | Wasmtime `pooling-allocator`, memory reservation, guard sizes | Within ±5% |
 | Wasmtime `-C inlining=y` | SSR 62,353 → 53,676 req/s |
 | 8 worker threads on 4 CPUs | SSR 62,353 → 58,605 req/s |
+| `memchr::memmem` in `vendor/leptos_meta` (on top of SIMD128) | Counter +0.5% (8,257 → 8,297), about +3.7%, nav +0.9%; overlapping rounds, within noise |
+| Sailfish-style `StreamBuilder` capacity hint + `memchr` `escape_attr`/text escape in `vendor/tachys` (on top of `talc` + external `HydrationScripts`) | Counter −0.4% (12,377 → 12,325), about +1.7%; overlapping rounds, within noise |
 
 ## Open
 

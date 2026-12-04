@@ -1,0 +1,70 @@
+1,base,counter page,8424
+1,base,about page,12129
+1,base,islands-router nav,12298
+1,base,get_count,51407
+1,base,increment_count,42164
+1,base,hello (GET json),85291
+1,base,static counter.js,78925
+1,cand,counter page,14054
+1,cand,about page,23811
+1,cand,islands-router nav,22845
+1,cand,get_count,48201
+1,cand,increment_count,36479
+1,cand,hello (GET json),84570
+1,cand,static counter.js,62630
+2,base,counter page,8020
+2,base,about page,12813
+2,base,islands-router nav,12315
+2,base,get_count,50105
+2,base,increment_count,41474
+2,base,hello (GET json),84913
+2,base,static counter.js,73713
+2,cand,counter page,13958
+2,cand,about page,24005
+2,cand,islands-router nav,22988
+2,cand,get_count,41594
+2,cand,increment_count,37332
+2,cand,hello (GET json),88771
+2,cand,static counter.js,75283
+3,base,counter page,7653
+3,base,about page,11275
+3,base,islands-router nav,11218
+3,base,get_count,52897
+3,base,increment_count,44616
+3,base,hello (GET json),80851
+3,base,static counter.js,79210
+3,cand,counter page,13554
+3,cand,about page,22960
+3,cand,islands-router nav,23025
+3,cand,get_count,49578
+3,cand,increment_count,40990
+3,cand,hello (GET json),84321
+3,cand,static counter.js,76191
+4,base,counter page,8222
+4,base,about page,11725
+4,base,islands-router nav,11020
+4,base,get_count,49305
+4,base,increment_count,39557
+4,base,hello (GET json),84108
+4,base,static counter.js,73240
+4,cand,counter page,13768
+4,cand,about page,23429
+4,cand,islands-router nav,21864
+4,cand,get_count,49992
+4,cand,increment_count,41820
+4,cand,hello (GET json),79359
+4,cand,static counter.js,76174
+5,base,counter page,8137
+5,base,about page,12942
+5,base,islands-router nav,12510
+5,base,get_count,37287
+5,base,increment_count,33438
+5,base,hello (GET json),85956
+5,base,static counter.js,73875
+5,cand,counter page,13430
+5,cand,about page,23091
+5,cand,islands-router nav,23005
+5,cand,get_count,51654
+5,cand,increment_count,43854
+5,cand,hello (GET json),78840
+5,cand,static counter.js,75342

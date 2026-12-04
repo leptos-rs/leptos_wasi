@@ -104,6 +104,7 @@ members = [".", "benchmarks/guest"]
 exclude = ["vendor"]
 
 [patch.crates-io]
+leptos = { path = "vendor/leptos" }
 leptos_meta = { path = "vendor/leptos_meta" }
 leptos_router = { path = "vendor/leptos_router" }
 tachys = { path = "vendor/tachys" }

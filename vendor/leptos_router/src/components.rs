@@ -72,12 +72,12 @@ where
     Chil: IntoView,
 {
     #[cfg(feature = "ssr")]
-    let (location_provider, current_url, redirect_hook) = {
+    let (location_provider, current_url) = {
         let req = use_context::<RequestUrl>().expect("no RequestUrl provided");
         let parsed = req.parse().expect("could not parse RequestUrl");
         let current_url = ArcRwSignal::new(parsed);
 
-        (None, current_url, Box::new(move |_: &str| {}))
+        (None, current_url)
     };
 
     #[cfg(not(feature = "ssr"))]
@@ -98,17 +98,28 @@ where
         (Some(location), current_url, redirect_hook)
     };
     // provide router context
+    #[cfg(not(feature = "ssr"))]
     let state = ArcRwSignal::new(State::new(None));
+    #[cfg(not(feature = "ssr"))]
     let location = Location::new(current_url.read_only(), state.read_only());
 
     // set server function redirect hook
-    _ = server_fn::redirect::set_redirect_hook(redirect_hook);
+    #[cfg(not(feature = "ssr"))]
+    {
+        _ = server_fn::redirect::set_redirect_hook(redirect_hook);
+    }
 
     provide_context(RouterContext {
         base,
         current_url,
+        #[cfg(not(feature = "ssr"))]
         location,
+        #[cfg(feature = "ssr")]
+        location: std::sync::Arc::new(std::sync::OnceLock::new()),
+        #[cfg(not(feature = "ssr"))]
         state,
+        #[cfg(feature = "ssr")]
+        state: std::sync::Arc::new(std::sync::OnceLock::new()),
         set_is_routing,
         query_mutations: Default::default(),
         location_provider,
@@ -122,8 +133,14 @@ where
 pub(crate) struct RouterContext {
     pub base: Option<Cow<'static, str>>,
     pub current_url: ArcRwSignal<Url>,
+    #[cfg(not(feature = "ssr"))]
     pub location: Location,
+    #[cfg(feature = "ssr")]
+    pub location: std::sync::Arc<std::sync::OnceLock<Location>>,
+    #[cfg(not(feature = "ssr"))]
     pub state: ArcRwSignal<State>,
+    #[cfg(feature = "ssr")]
+    pub state: std::sync::Arc<std::sync::OnceLock<ArcRwSignal<State>>>,
     pub set_is_routing: Option<SignalSetter<bool>>,
     pub query_mutations:
         ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,
@@ -174,8 +191,18 @@ impl RouterContext {
         }
 
         // update state signal, if necessary
+        #[cfg(not(feature = "ssr"))]
         if options.state != self.state.get_untracked() {
             self.state.set(options.state.clone());
+        }
+        #[cfg(feature = "ssr")]
+        {
+            let state = self
+                .state
+                .get_or_init(|| ArcRwSignal::new(State::new(None)));
+            if options.state != state.get_untracked() {
+                state.set(options.state.clone());
+            }
         }
 
         // update URL signal, if necessary

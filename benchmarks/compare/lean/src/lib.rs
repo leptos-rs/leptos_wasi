@@ -7,6 +7,10 @@ use compare_app::{GetCount, Hello, IncrementCount, options, shell};
 use leptos_wasi_lean::{App, Assets, IncomingRequest, ResponseOutparam};
 use wasi::exports::wasi::http::incoming_handler::Guest;
 
+#[cfg(all(not(target_feature = "atomics"), target_family = "wasm"))]
+#[global_allocator]
+static ALLOCATOR: talc::wasm::WasmDynamicTalc = talc::wasm::new_wasm_dynamic_allocator();
+
 include!(concat!(env!("OUT_DIR"), "/pkg.rs"));
 
 fn app() -> App {

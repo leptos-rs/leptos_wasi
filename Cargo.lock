@@ -830,8 +830,6 @@ dependencies = [
 [[package]]
 name = "leptos"
 version = "0.8.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "713ee6895e3d1126ea9781280d01414f5643f3f201a949b71efffac07d735f00"
 dependencies = [
  "any_spawner",
  "base64",

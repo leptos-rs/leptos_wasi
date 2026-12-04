@@ -1,6 +1,10 @@
-use crate::{components::RouterContext, hooks::use_resolved_path};
+use crate::components::RouterContext;
+#[cfg(not(feature = "ssr"))]
+use crate::hooks::use_resolved_path;
 use leptos::{children::Children, oco::Oco, prelude::*};
-use reactive_graph::{computed::ArcMemo, owner::use_context};
+#[cfg(not(feature = "ssr"))]
+use reactive_graph::computed::ArcMemo;
+use reactive_graph::owner::use_context;
 use std::{borrow::Cow, rc::Rc};
 
 /// Describes a value that is either a static or a reactive URL, i.e.,
@@ -120,46 +124,89 @@ pub fn A<H>(
 where
     H: ToHref + Send + Sync + 'static,
 {
-    fn inner(
-        href: ArcMemo<String>,
-        target: Option<Oco<'static, str>>,
-        exact: bool,
-        children: Children,
-        strict_trailing_slash: bool,
-        scroll: bool,
-    ) -> impl IntoView {
-        let RouterContext { current_url, .. } =
-            use_context().expect("tried to use <A/> outside a <Router/>.");
+    #[cfg(feature = "ssr")]
+    {
+        let router = use_context::<RouterContext>()
+            .expect("tried to use <A/> outside a <Router/>.");
+        let raw_href = href.to_href()();
+        let resolved = if raw_href.starts_with('/') {
+            raw_href
+        } else {
+            let matched = use_context::<crate::hooks::ServerRoute>()
+                .map(|r| r.matched.to_string())
+                .or_else(|| {
+                    use_context::<crate::hooks::Matched>().map(|m| m.0.get())
+                });
+            router
+                .resolve_path(&raw_href, matched.as_deref())
+                .into_owned()
+        };
         let is_active = {
-            let href = href.clone();
-            move || {
-                let path = normalize_path(&href.read());
-                current_url.with(|loc| {
-                    let loc = loc.path();
-                    if exact {
-                        loc == path
-                    } else {
-                        is_active_for(&path, loc, strict_trailing_slash)
-                    }
-                })
+            let path = normalize_path(&resolved);
+            let current = router.current_url.read_untracked();
+            let loc = current.path();
+            if exact {
+                loc == path
+            } else {
+                is_active_for(&path, loc, strict_trailing_slash)
             }
         };
-
+        let aria_current = if is_active { Some("page") } else { None };
         view! {
             <a
-                href=move || href.get()
+                href=resolved
                 target=target
-                aria-current=move || if is_active() { Some("page") } else { None }
+                aria-current=aria_current
                 data-noscroll=!scroll
             >
-
                 {children()}
             </a>
         }
     }
 
-    let href = use_resolved_path(move || href.to_href()());
-    inner(href, target, exact, children, strict_trailing_slash, scroll)
+    #[cfg(not(feature = "ssr"))]
+    {
+        fn inner(
+            href: ArcMemo<String>,
+            target: Option<Oco<'static, str>>,
+            exact: bool,
+            children: Children,
+            strict_trailing_slash: bool,
+            scroll: bool,
+        ) -> impl IntoView {
+            let RouterContext { current_url, .. } =
+                use_context().expect("tried to use <A/> outside a <Router/>.");
+            let is_active = {
+                let href = href.clone();
+                move || {
+                    let path = normalize_path(&href.read());
+                    current_url.with(|loc| {
+                        let loc = loc.path();
+                        if exact {
+                            loc == path
+                        } else {
+                            is_active_for(&path, loc, strict_trailing_slash)
+                        }
+                    })
+                }
+            };
+
+            view! {
+                <a
+                    href=move || href.get()
+                    target=target
+                    aria-current=move || if is_active() { Some("page") } else { None }
+                    data-noscroll=!scroll
+                >
+
+                    {children()}
+                </a>
+            }
+        }
+
+        let href = use_resolved_path(move || href.to_href()());
+        inner(href, target, exact, children, strict_trailing_slash, scroll)
+    }
 }
 
 // Test if `href` is active for `location`.  Assumes _both_ `href` and `location` begin with a `'/'`.

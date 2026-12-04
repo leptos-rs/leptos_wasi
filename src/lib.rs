@@ -62,6 +62,7 @@ use std::{
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
 const HTML: &str = "text/html; charset=utf-8";
+const HYDRATION_SCRIPT_PATH: &str = "/__leptos_hydration.js";
 
 /// A response body: already in memory, or produced over time.
 #[non_exhaustive]
@@ -501,6 +502,7 @@ impl App {
         leptos_router::components::set_default_server_redirect(|path| {
             use_response().redirect(path);
         });
+        leptos::hydration::set_external_hydration_script(HYDRATION_SCRIPT_PATH);
         self
     }
 
@@ -663,6 +665,30 @@ impl App {
             let reply = Reply::text("Method not allowed")
                 .with_status(StatusCode::METHOD_NOT_ALLOWED);
             return Some((reply, None));
+        }
+        if path == HYDRATION_SCRIPT_PATH && self.page.is_some() {
+            let body = leptos::hydration::external_hydration_script_body()
+                .or_else(|| {
+                    let page = self.page.as_ref()?;
+                    let scope = Scope::new();
+                    scope.owner.with(|| {
+                        provide_context(RequestUrl::new("/"));
+                        let _ = page(Mode::InOrder);
+                    });
+                    leptos::hydration::external_hydration_script_body()
+                });
+            if let Some(body) = body {
+                let mut reply = Reply::new(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    Bytes::from_static(body.as_bytes()),
+                );
+                reply.headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=3600"),
+                );
+                return Some((reply, None));
+            }
         }
         for (prefix, assets) in &self.assets {
             if let Some(rest) = path.strip_prefix(prefix)
