@@ -349,7 +349,9 @@ async fn flush_streamed(cx: &mut Cx<'_>) -> Result<()> {
         host.write_head(&mut out, true);
         host.streaming = true;
     }
-    write_chunk(&mut out, &host.response_body);
+    if host.method != b"HEAD" {
+        write_chunk(&mut out, &host.response_body);
+    }
     host.response_body.clear();
     let written = writer.write_all(&out).await;
     cx.data_mut().writer = Some(writer);

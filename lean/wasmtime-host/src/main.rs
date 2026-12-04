@@ -279,8 +279,11 @@ impl Pool {
             return simple(writer, out, status, message).await;
         }
         if host.streaming {
-            write_chunk(out, &host.response_body);
-            out.extend_from_slice(b"0\r\n\r\n");
+            // A `HEAD` head was sent without `transfer-encoding`.
+            if host.method != b"HEAD" {
+                write_chunk(out, &host.response_body);
+                out.extend_from_slice(b"0\r\n\r\n");
+            }
         } else {
             host.write_head(out, false);
             out.extend_from_slice(&host.response_body);
