@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -26,7 +27,36 @@ defaults:
     shell: bash
 
 jobs:
+  # Root jobs run when a PR changes files outside the projects that have
+  # their own workflow (lean/), or when the PR has the `ci:root` label.
+  # Pushes to main always run them.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      root: ${{ steps.filter.outputs.root }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:root') }}
+        run: |
+          if [ "$EVENT" != pull_request ] || [ "$LABELED" = true ]; then
+            echo "root=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          own='^(lean/|benchmarks/http-parity/|\.github/workflows/lean\.yaml$)'
+          if grep -qvE "$own" <<<"$files"; then root=true; else root=false; fi
+          echo "root=$root" >> "$GITHUB_OUTPUT"
+          echo "root jobs: $root"
   quality:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Stable / ${{ matrix.runtime }}
     runs-on: ubuntu-latest
     strategy:
@@ -68,6 +98,8 @@ jobs:
         run: cargo make ${{ matrix.task }}
 
   hot-path-bench:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Hot-path microbench
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -85,6 +117,8 @@ jobs:
         run: cargo bench --locked --bench hot_path --no-default-features --features wasip2
 
   msrv:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Rust 1.94.0 / ${{ matrix.runtime }}
     runs-on: ubuntu-latest
     strategy:
@@ -127,6 +161,8 @@ jobs:
           --features "${{ matrix.features }}"
 
   api-fixtures:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Public API / ${{ matrix.runtime }}
     runs-on: ubuntu-latest
     strategy:
@@ -153,6 +189,8 @@ jobs:
         run: cargo check --locked --manifest-path "${{ matrix.manifest }}"
 
   dependency-policy:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Dependency policy
     runs-on: ubuntu-latest
     steps:
@@ -172,6 +210,8 @@ jobs:
         run: cargo deny check
 
   semver:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: SemVer against 0.4.1
     runs-on: ubuntu-latest
     steps:
@@ -193,6 +233,8 @@ jobs:
         run: bash scripts/check-semver.sh
 
   package:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Package and publish dry run
     runs-on: ubuntu-latest
     steps:
@@ -212,6 +254,8 @@ jobs:
         run: cargo publish --dry-run --locked
 
   e2e:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Wasmtime P2/P3, Spin P2, and Spin P3 canary
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -247,6 +291,8 @@ jobs:
         run: ./run_tests.sh
 
   production-counter-store:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Production counter state boundary / Rust ${{ matrix.rust }}
     runs-on: ubuntu-latest
     strategy:
@@ -274,6 +320,8 @@ jobs:
           cargo +${{ matrix.rust }} clippy --locked --all-targets -- -D warnings
 
   browser:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Split WASM browser / Wasmtime final WASI
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -349,6 +397,8 @@ jobs:
           retention-days: 7
 
   middleware-contract:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Final WASI middleware contract and Spin canary
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -459,6 +509,8 @@ jobs:
           EOF
 
   companion-authz:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Authorization companion source pin
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -544,6 +596,8 @@ jobs:
           --manifest-path tests/identity-boundary/Cargo.toml
 
   soak:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Ten-minute soak / ${{ matrix.host }} / ${{ matrix.preview }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -709,6 +763,8 @@ jobs:
           retention-days: 14
 
   workers-smoke:
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
     name: Workers smoke / miniflare
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -791,3 +847,17 @@ jobs:
           TWO=$(cat /tmp/incr-resp.txt)
           echo "increments: $ONE $TWO via $FN_PATH"
           test "$((ONE + 1))" = "$TWO"
+
+  # One check to require in branch protection: it passes when every job
+  # passed or was skipped by the path gate.
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [changes, quality, hot-path-bench, msrv, api-fixtures, dependency-policy, semver, package, e2e, production-counter-store, browser, middleware-contract, companion-authz, soak, workers-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          ! grep -qE 'failure|cancelled' <<<"$RESULTS"
