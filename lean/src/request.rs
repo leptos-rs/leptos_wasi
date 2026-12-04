@@ -123,6 +123,20 @@ pub fn request_header(name: impl header::AsHeaderName) -> Option<HeaderValue> {
     with_headers(|headers| headers.get(name).cloned())
 }
 
+/// Whether the request has header `name` (lowercase). Uses the fetched
+/// headers if present, or else asks the host for this one name only.
+#[cfg_attr(not(feature = "islands-router"), allow(dead_code))]
+pub(crate) fn has_header(name: &str) -> bool {
+    CURRENT.with_borrow(|current| match current {
+        Some(Current {
+            headers: Some(headers),
+            ..
+        }) => headers.contains_key(name),
+        Some(current) => current.held.source().has_header(name),
+        None => false,
+    })
+}
+
 /// Whether the headers have been fetched from the host yet.
 pub(crate) fn headers_loaded() -> bool {
     CURRENT.with_borrow(|current| {

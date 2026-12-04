@@ -2,8 +2,9 @@
 
 Islands app on the lean adapter: a lazy `#[island(lazy)]` counter that
 calls a typed `#[server]` function, a page without islands (`/about`), a
-404 fallback, a per-page CSP nonce, and the browser build embedded and
-served from `/pkg`.
+`Toggle` island in the shared nav, the islands router for client-side
+navigation, a 404 fallback, a per-page CSP nonce, and the browser build
+embedded and served from `/pkg`.
 
 ## Build
 
@@ -46,4 +47,8 @@ python3 browser_test.py http://127.0.0.1:8091 --cdp http://localhost:9222
 It checks that `/` renders without JS and sends a nonce CSP, that `/about`
 loads the main wasm but no split chunk, that `/` fetches the island's chunk
 and the counter increments twice through the server function, and that no
-console error (which includes CSP violations) is reported.
+console error (which includes CSP violations) is reported. It then
+navigates `/` → `/about` → `/` → back through the islands router and
+checks that the document is not reloaded, the `/about` fetch carries
+`Islands-Router`, the nav `Toggle` keeps its state, and the counter
+rehydrates on return.

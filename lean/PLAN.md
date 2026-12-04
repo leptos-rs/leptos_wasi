@@ -300,6 +300,13 @@ now answers `wasi:filesystem/preopens` (no directories) and
 **Bench:** the islands-router build on SSR `/` and `/islands`. The +2 cost
 is recorded and documented; the build without the feature is gated.
 
+**Outcome:** the header check is `fields.has`, 3 host calls on uncached
+pages only. Branch markers cost about 33% native SSR time and the router
+script adds about 11 KB per page, so `examples/islands` drops from 70k to
+54k req/s on `/` with the feature on. The build without it passes the
+gate. Leptos' page diff overwrites an island that is its parent's last
+child, so the example keeps a sibling after its nav island.
+
 ### Phase 7: route modes and route table
 
 - **Route discovery:** discover the route list once per instance by

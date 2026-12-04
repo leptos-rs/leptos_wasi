@@ -17,6 +17,7 @@ struct Fake {
     headers: HeaderMap,
     body: &'static str,
     header_reads: Cell<u32>,
+    header_probes: Cell<u32>,
     body_reads: Cell<u32>,
 }
 
@@ -31,8 +32,16 @@ impl Fake {
             headers,
             body,
             header_reads: Cell::new(0),
+            header_probes: Cell::new(0),
             body_reads: Cell::new(0),
         })
+    }
+
+    #[cfg_attr(not(feature = "islands-router"), allow(dead_code))]
+    fn with_header(name: &'static str, value: &'static str) -> Rc<Self> {
+        let mut fake = Rc::into_inner(Self::new("")).expect("fresh fake");
+        fake.headers.insert(name, HeaderValue::from_static(value));
+        Rc::new(fake)
     }
 }
 
@@ -40,6 +49,10 @@ impl Source for Fake {
     fn headers(&self) -> HeaderMap {
         self.header_reads.set(self.header_reads.get() + 1);
         self.headers.clone()
+    }
+    fn has_header(&self, name: &str) -> bool {
+        self.header_probes.set(self.header_probes.get() + 1);
+        self.headers.contains_key(name)
     }
     fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused> {
         self.body_reads.set(self.body_reads.get() + 1);
@@ -224,11 +237,27 @@ fn get(app: &App, target: &str) -> Recorded {
     call(app, Method::GET, target, &Fake::new(""))
 }
 
+/// Drops `islands-router` branch markers (`<!--bo-…-->`, `<!--bc-…-->`).
+fn without_branch_markers(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<!--b") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match rest.find("-->") {
+            Some(end) => rest = &rest[end + 3..],
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[test]
 fn nested_route_sees_params_query_and_matched_path() {
     let out = get(&app(), "/teams/red/members/7?tab=open");
     assert_eq!(out.status(), StatusCode::OK);
-    let text = out.text().replace("<!>", "");
+    let text = without_branch_markers(&out.text().replace("<!>", ""));
     assert!(text.contains("red@/teams/red|"), "{text}");
     assert!(text.contains("red/7?open@/teams/red/members/7"), "{text}");
     assert!(
@@ -717,6 +746,70 @@ fn split_preloads_carry_the_nonce() {
         "{html}"
     );
     assert!(!html.contains(&format!("crossorigin=\"{nonce}\"")));
+}
+
+#[cfg(feature = "islands-router")]
+fn islands_router_shell() -> impl IntoView {
+    let navigation =
+        use_context::<leptos::hydration::IslandsRouterNavigation>().is_some();
+    view! {
+        <p>{if navigation { "navigation" } else { "full" }}</p>
+        <Suspense fallback=|| "loading">{|| "ready"}</Suspense>
+    }
+}
+
+#[cfg(feature = "islands-router")]
+#[test]
+fn islands_router_navigation_is_detected_with_one_probe() {
+    let app = App::new().ssr(islands_router_shell);
+    let request = Fake::with_header("islands-router", "true");
+    let out = call(&app, Method::GET, "/", &request);
+    let text = out.text();
+    assert!(text.contains("<p>navigation</p>"), "{text}");
+    assert!(text.contains("<!--bo-"), "branch markers: {text}");
+    assert!(
+        !text.contains("loading") && !text.contains("<template"),
+        "{text}"
+    );
+    assert_eq!(request.header_probes.get(), 1);
+    assert_eq!(request.header_reads.get(), 0);
+}
+
+#[cfg(feature = "islands-router")]
+#[test]
+fn islands_router_full_request_renders_as_before() {
+    let app = App::new().ssr(islands_router_shell);
+    let request = Fake::new("");
+    let out = call(&app, Method::GET, "/", &request);
+    let text = out.text();
+    assert!(text.contains("<p>full</p>"), "{text}");
+    assert!(
+        !text.contains("loading") && !text.contains("<template"),
+        "{text}"
+    );
+    assert_eq!(request.header_reads.get(), 0);
+}
+
+#[cfg(feature = "islands-router")]
+#[test]
+fn islands_router_cached_page_skips_the_probe() {
+    let app = App::new().cache_ssr(&["/"]).ssr(islands_router_shell);
+    for _ in 0..2 {
+        let request = Fake::with_header("islands-router", "true");
+        let out = call(&app, Method::GET, "/", &request);
+        assert!(out.text().contains("<p>full</p>"));
+        assert_eq!(request.header_probes.get(), 0);
+    }
+}
+
+#[test]
+fn page_without_islands_router_never_probes_headers() {
+    let app = App::new().ssr(|| view! { <p>"x"</p> });
+    let request = Fake::new("");
+    call(&app, Method::GET, "/", &request);
+    #[cfg(not(feature = "islands-router"))]
+    assert_eq!(request.header_probes.get(), 0);
+    assert_eq!(request.header_reads.get(), 0);
 }
 
 /// Not a test: prints native time per uncached SSR request.

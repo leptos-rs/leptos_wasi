@@ -472,6 +472,17 @@ pub fn link(linker: &mut Linker<Host>) -> Result<()> {
     )?;
     linker.func_wrap(
         HTTP,
+        "[method]fields.has",
+        |mut cx: Cx<'_>, this: u32, ptr: u32, len: u32| -> Result<u32> {
+            if this != REQUEST_HEADERS {
+                return Ok(0);
+            }
+            let name = slice(&mut cx, ptr, len)?.to_vec();
+            Ok(has_header(&cx.data().headers, &name) as u32)
+        },
+    )?;
+    linker.func_wrap(
+        HTTP,
         "[method]incoming-request.consume",
         |mut cx: Cx<'_>, _this: u32, ret: u32| {
             ok_handle(&mut cx, ret, REQUEST_BODY)
@@ -982,6 +993,14 @@ fn set_part(
         }
         _ => 1,
     }
+}
+
+fn has_header(headers: &[u8], name: &[u8]) -> bool {
+    headers.split(|byte| *byte == b'\n').any(|line| {
+        line.iter()
+            .position(|byte| *byte == b':')
+            .is_some_and(|colon| line[..colon].eq_ignore_ascii_case(name))
+    })
 }
 
 async fn entries(cx: &mut Cx<'_>, headers: &[u8], ret: u32) -> Result<()> {

@@ -87,6 +87,11 @@ OHA=/path/to/oha ./ab1.sh out/base out/cand 5 /users/12345 /cached /
 - `phase5-ab-1thread.csv`: Phase 4 (`0bf521e`) vs Phase 5, `ab1.sh`, 5 rounds
 - `phase5-islands-4thread.txt`: `examples/islands` on the custom host
   (4 threads, 64 connections): `/`, `/about` and embedded `/pkg/islands.js`
+- `phase6-ab-1thread.csv`: Phase 5 vs Phase 6 (feature off), `ab1.sh`, 5 rounds
+- `phase6-islands-router-ab.csv`: `examples/islands` with `islands-router`
+  off and on, 4 threads, 3 rounds
+- `phase6-islands-router-4thread.txt`: the same app with and without an
+  `Islands-Router` header
 
 The `/plain`, `/json`, `/users/12345` and `/cached` rows of every fast
 stack sit at about 390k req/s, which is also what the host does with no

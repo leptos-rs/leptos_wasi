@@ -26,6 +26,9 @@ meta = ["dep:leptos_meta"]
 nonce = ["leptos/nonce"]
 # Islands SSR: `#[island]` components render `<leptos-island>` markers.
 islands = ["leptos/islands"]
+# Client-side islands navigation: branch markers in SSR output, and an
+# `Islands-Router` request renders as a navigation.
+islands-router = ["islands", "leptos/islands-router"]
 
 [workspace]
 members = [".", "bench"]

@@ -19,6 +19,10 @@ use wasi::{
 /// The parts of a request that cost a host call to read.
 pub trait Source {
     fn headers(&self) -> HeaderMap;
+    /// One presence check, without copying the header list.
+    fn has_header(&self, name: &str) -> bool {
+        self.headers().contains_key(name)
+    }
     fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused>;
 }
 
@@ -52,6 +56,10 @@ impl Source for IncomingRequest {
             }
         }
         headers
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        IncomingRequest::headers(self).has(name)
     }
 
     fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused> {

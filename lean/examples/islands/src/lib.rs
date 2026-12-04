@@ -1,5 +1,5 @@
-//! Islands on the lean adapter: a server-rendered page with one lazy
-//! island that calls a server function.
+//! Islands on the lean adapter: server-rendered pages, a lazy island that
+//! calls a server function, and the islands router for client navigation.
 
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_router::{
@@ -31,6 +31,18 @@ pub fn Counter(start: i32) -> impl IntoView {
     }
 }
 
+/// In the shared `<nav>`, so the islands router keeps its state across
+/// client-side navigations.
+#[island]
+pub fn Toggle() -> impl IntoView {
+    let (on, set_on) = signal(false);
+    view! {
+        <button id="toggle" on:click=move |_| set_on.update(|on| *on = !*on)>
+            {move || if on.get() { "on" } else { "off" }}
+        </button>
+    }
+}
+
 pub fn options() -> LeptosOptions {
     LeptosOptions::builder().output_name("islands").build()
 }
@@ -42,11 +54,17 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8" />
                 <title>"Lean islands"</title>
-                <HydrationScripts options islands=true />
+                <HydrationScripts options islands=true islands_router=true />
             </head>
             <body>
                 <Router>
+                    // Not the last child: Leptos 0.8's page diff skips an
+                    // island with `TreeWalker.nextSibling()`, which does not
+                    // move when there is no sibling, and then overwrites
+                    // the island's text.
                     <nav>
+                        <Toggle />
+                        " "
                         <A href="/">"Home"</A>
                         " "
                         <A href="/about">"About"</A>

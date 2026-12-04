@@ -7,6 +7,9 @@ Without --cdp it launches Playwright's Chromium. Checks:
 - the page renders without JS;
 - the lazy island's split chunk is fetched on `/` but not on `/about`;
 - the counter hydrates and increments through the server function;
+- the islands router navigates client-side: the `Toggle` island in the
+  shared nav keeps its state, the fetch carries `Islands-Router`, and
+  the document is not reloaded;
 - no CSP violation or console error is reported.
 """
 
@@ -91,6 +94,43 @@ def main():
             fail(f"/ reported errors: {problems}")
         context.close()
         print(f"ok: island chunk fetched ({len(chunks)}), counter increments")
+
+        context, page, wasm, problems, _ = open_page(browser, base, "/")
+        page.wait_for_load_state("networkidle")
+        navigations = []
+        page.on(
+            "request",
+            lambda request: navigations.append(
+                (request.url, request.resource_type,
+                 request.headers.get("islands-router"))
+            ),
+        )
+        page.evaluate("() => { window.__marker = 1; }")
+        page.click("#toggle")
+        expect(page.locator("#toggle")).to_have_text("on", timeout=5000)
+        page.click("a[href='/about']")
+        expect(page.locator("#about")).to_be_visible(timeout=5000)
+        if page.url != base + "/about":
+            fail(f"URL after navigation: {page.url}")
+        if page.evaluate("() => window.__marker") != 1:
+            fail("navigation reloaded the document")
+        if page.text_content("#toggle") != "on":
+            fail("Toggle island lost its state across navigation")
+        about = [n for n in navigations if n[0] == base + "/about"]
+        if not about or about[0][1] == "document" or about[0][2] != "true":
+            fail(f"/about was not an islands-router fetch: {navigations}")
+        page.click("a[href='/']")
+        expect(page.locator("#count")).to_have_text("1", timeout=5000)
+        page.click("#increment")
+        expect(page.locator("#count")).to_have_text("2", timeout=5000)
+        page.go_back()
+        expect(page.locator("#about")).to_be_visible(timeout=5000)
+        if page.evaluate("() => window.__marker") != 1:
+            fail("history navigation reloaded the document")
+        if problems:
+            fail(f"navigation reported errors: {problems}")
+        context.close()
+        print("ok: islands router keeps the nav island and rehydrates /")
         browser.close()
     print("PASS")
 

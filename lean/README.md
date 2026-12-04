@@ -121,6 +121,23 @@ an island of that kind, and pages without one never fetch it. This matches
 directory that read fails, which is harmless; the custom host answers
 `wasi:filesystem/preopens` with no directories for this reason.
 
+The `islands-router` feature adds Leptos' branch markers to SSR output
+and treats a request with an `Islands-Router` header as a client
+navigation (`IslandsRouterNavigation` in context); the app renders
+`<HydrationScripts options islands=true islands_router=true/>`. The check
+is one `fields.has` (3 host calls with the `headers` handle and its drop),
+not a copy of the headers, and only on uncached pages; without the
+feature it is compiled out. Pages are always rendered in order, so
+navigations get no Suspense fallbacks or out-of-order templates.
+
+The feature is not free: Leptos' branch markers (`<!--bo-TypeId(…)-->`,
+formatted per branch) make native SSR about 33% slower (8.3 → 11.0 µs for
+the routed bench page), and the inlined router script grows a page by
+about 11 KB, 3 more 4 KiB writes. On `examples/islands` the custom host
+serves `/` at 54k instead of 70k req/s
+(`benchmark/results/phase6-islands-router-ab.csv`). Leptos 0.8's page diff overwrites an island that is the last
+child of its parent, so keep a sibling after islands in shared layout.
+
 `examples/islands` is a complete app (lazy island, typed server function,
 CSP, embedded `/pkg`, two routes); its README covers the build and the
 browser test.

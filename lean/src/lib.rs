@@ -575,8 +575,17 @@ impl App {
         #[cfg(feature = "nonce")]
         let (mut policy, mut page_nonce) = (None, None);
         let mut prefetch = None;
+        // Cached pages skip the header check; they replay the same bytes
+        // to navigations, which the islands router diffs like any page.
+        #[cfg(feature = "islands-router")]
+        let navigation =
+            slot.is_none() && request::has_header("islands-router");
         let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
+            #[cfg(feature = "islands-router")]
+            if navigation {
+                provide_context(leptos::hydration::IslandsRouterNavigation);
+            }
             if let Some(split) = &self.split {
                 prefetch = Some(split.provide());
             }
@@ -597,18 +606,16 @@ impl App {
             if self.meta {
                 let (meta, output) = leptos_meta::ServerMetaContext::new();
                 provide_context(meta);
-                let page = shell().to_html_stream_in_order();
+                let page = render(shell());
                 return futures::future::Either::Right(
                     futures::stream::once(output.inject_meta_context(page))
                         .flatten(),
                 );
             }
             #[cfg(feature = "meta")]
-            return futures::future::Either::Left(
-                shell().to_html_stream_in_order(),
-            );
+            return futures::future::Either::Left(render(shell()));
             #[cfg(not(feature = "meta"))]
-            shell().to_html_stream_in_order()
+            render(shell())
         });
         #[cfg(not(feature = "nonce"))]
         let page_nonce: Option<String> = None;
@@ -662,6 +669,15 @@ impl App {
         self.cached.borrow_mut()[slot].1 = Some(page.clone());
         Some((Reply::new(StatusCode::OK, HTML, page), None))
     }
+}
+
+/// In-order HTML; with `islands-router`, with the branch markers the
+/// islands router diffs against.
+fn render(view: impl IntoView) -> leptos::tachys::ssr::StreamBuilder {
+    #[cfg(feature = "islands-router")]
+    return view.to_html_stream_in_order_branching();
+    #[cfg(not(feature = "islands-router"))]
+    view.to_html_stream_in_order()
 }
 
 /// Per-page edits to the rendered HTML, only built when a feature needs one.

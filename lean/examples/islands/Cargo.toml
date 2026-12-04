@@ -14,12 +14,12 @@ name = "lean-islands"
 path = "src/main.rs"
 
 [dependencies]
-leptos = { version = "=0.8.22", default-features = false, features = ["islands"] }
+leptos = { version = "=0.8.22", default-features = false, features = ["islands", "islands-router"] }
 leptos_router = { version = "=0.8.17" }
 serde = { version = "1", features = ["derive"] }
 server_fn = { version = "=0.8.13", default-features = false }
 # Server (wasm32-wasip2)
-leptos-wasi-lean = { path = "../..", features = ["islands", "nonce"], optional = true }
+leptos-wasi-lean = { path = "../..", features = ["islands-router", "nonce"], optional = true }
 wasi = { version = "=0.14.7", optional = true }
 # Browser (wasm32-unknown-unknown)
 console_error_panic_hook = { version = "0.1", optional = true }
