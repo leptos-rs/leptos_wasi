@@ -54,7 +54,8 @@ measure both in the same run:
 ```sh
 BENCH_OUT=$PWD/out/base ./build.sh --guest-only --ref <base-ref>
 BENCH_OUT=$PWD/out/cand ./build.sh --guest-only
-BASE=$PWD/out/base CANDIDATE=$PWD/out/cand \
+# --ref builds into $BENCH_OUT/<base-ref>/
+BASE=$PWD/out/base/<base-ref> CANDIDATE=$PWD/out/cand \
   python3 run.py --plan plans/ab.json --oha /path/to/oha --output results/ab
 python3 compare.py results/ab/measurements.csv
 ```
@@ -70,7 +71,7 @@ against 16 connections, so throughput is bound by the guest and host work
 per request; its spread is about ±3%:
 
 ```sh
-OHA=/path/to/oha ./ab1.sh out/base out/cand 5 /users/12345 /cached /
+OHA=/path/to/oha ./ab1.sh out/base/<base-ref> out/cand 5 /users/12345 /cached /
 ```
 
 ## Recorded runs
