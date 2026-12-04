@@ -67,6 +67,15 @@ pub async fn sleep() -> Result<String, ServerFnError> {
     Ok("slept".to_owned())
 }
 
+/// Never returns: checks that the host stops a guest stuck on the CPU.
+#[server(input = GetUrl, output = Post<PlainEncoding>, prefix = "", endpoint = "spin")]
+pub async fn spin() -> Result<String, ServerFnError> {
+    let mut n = 0u64;
+    loop {
+        n = std::hint::black_box(n.wrapping_add(1));
+    }
+}
+
 /// Calls another HTTP server through `wasi:http/outgoing-handler`.
 #[server(input = GetUrl, output = Post<PlainEncoding>, prefix = "", endpoint = "fetch")]
 pub async fn fetch(url: String) -> Result<String, ServerFnError> {
@@ -147,6 +156,7 @@ thread_local! {
         .server_fn::<Json>()
         .server_fn::<Sleep>()
         .server_fn::<Fetch>()
+        .server_fn::<Spin>()
         .get("/users", |id| {
             (!id.is_empty() && !id.contains('/'))
                 .then(|| Reply::text(id.to_owned()))

@@ -46,6 +46,7 @@ struct Options {
     idle_timeout: Option<Duration>,
     pooling: bool,
     epoch: bool,
+    epoch_paths: Vec<String>,
     static_mode: bool,
     assets: Vec<String>,
     assets_cache_control: Option<String>,
@@ -54,6 +55,10 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Self> {
+        Self::parse_from(std::env::args().skip(1).collect())
+    }
+
+    fn parse_from(args: Vec<String>) -> Result<Self> {
         let mut options = Self {
             addr: "127.0.0.1:8080".parse()?,
             threads: 4,
@@ -66,12 +71,13 @@ impl Options {
             idle_timeout: Some(Duration::from_secs(60)),
             pooling: true,
             epoch: true,
+            epoch_paths: Vec::new(),
             static_mode: false,
             assets: Vec::new(),
             assets_cache_control: None,
             module: None,
         };
-        let mut args = std::env::args().skip(1);
+        let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value =
                 || args.next().with_context(|| format!("{arg} needs a value"));
@@ -104,6 +110,13 @@ impl Options {
                 }
                 "--no-pooling" => options.pooling = false,
                 "--no-epoch" => options.epoch = false,
+                "--epoch-path" => {
+                    let path = value()?;
+                    if !path.starts_with('/') {
+                        bail!("--epoch-path {path}: must start with /");
+                    }
+                    options.epoch_paths.push(path.trim_end_matches('/').into());
+                }
                 "--static" => options.static_mode = true,
                 "--assets" => options.assets.push(value()?),
                 "--assets-cache-control" => {
@@ -115,7 +128,28 @@ impl Options {
                 other => bail!("unexpected argument {other}"),
             }
         }
+        if !options.epoch && !options.epoch_paths.is_empty() {
+            bail!("--no-epoch and --epoch-path exclude each other");
+        }
         Ok(options)
+    }
+
+    /// Whether requests for `target` run on the engine with epoch
+    /// interruption.
+    fn epoch_for(&self, target: &[u8]) -> bool {
+        if self.epoch_paths.is_empty() {
+            return self.epoch;
+        }
+        let end = target
+            .iter()
+            .position(|b| *b == b'?')
+            .unwrap_or(target.len());
+        let path = &target[..end];
+        self.epoch_paths.iter().any(|prefix| {
+            let prefix = prefix.as_bytes();
+            path.starts_with(prefix)
+                && matches!(path.get(prefix.len()), None | Some(b'/'))
+        })
     }
 }
 
@@ -125,24 +159,43 @@ struct Guest {
     uses: u64,
 }
 
-/// One worker thread's guests.
-struct Pool {
+/// One compiled module and its idle instances.
+struct Lane {
     engine: Engine,
     pre: Option<InstancePre<Host>>,
+    epoch: bool,
+    idle: RefCell<Vec<Guest>>,
+}
+
+/// One worker thread's guests: one lane, or with `--epoch-path` a lane
+/// without epoch checks and one with them.
+struct Pool {
+    lanes: Vec<Lane>,
     options: Options,
     assets: Assets,
     client: reqwest::Client,
-    idle: RefCell<Vec<Guest>>,
     slots: Semaphore,
 }
 
 impl Pool {
-    async fn instantiate(&self, pre: &InstancePre<Host>) -> Result<Guest> {
+    fn lane(&self, target: &[u8]) -> &Lane {
+        let wanted = self.options.epoch_for(target);
+        self.lanes
+            .iter()
+            .find(|lane| lane.epoch == wanted)
+            .unwrap_or(&self.lanes[0])
+    }
+
+    async fn instantiate(
+        &self,
+        lane: &Lane,
+        pre: &InstancePre<Host>,
+    ) -> Result<Guest> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(self.options.max_memory)
             .build();
         let mut store =
-            Store::new(&self.engine, Host::new(limits, self.client.clone()));
+            Store::new(&lane.engine, Host::new(limits, self.client.clone()));
         store.limiter(|host| &mut host.limits);
         #[cfg(feature = "count-calls")]
         store.call_hook(|mut cx, hook| {
@@ -151,7 +204,7 @@ impl Pool {
             }
             Ok(())
         });
-        if self.options.epoch {
+        if lane.epoch {
             store.epoch_deadline_trap();
             store.set_epoch_deadline(u64::MAX / 2);
         }
@@ -191,7 +244,8 @@ impl Pool {
             writer.write_all(out).await.ok()?;
             return Some(writer);
         }
-        let Some(pre) = &self.pre else {
+        let lane = self.lane(request.target);
+        let Some(pre) = &lane.pre else {
             out.extend_from_slice(
                 b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 13\r\n\r\nHello, World!",
             );
@@ -199,10 +253,10 @@ impl Pool {
             return Some(writer);
         };
         let _slot = self.slots.acquire().await.ok()?;
-        let idle = self.idle.borrow_mut().pop();
+        let idle = lane.idle.borrow_mut().pop();
         let mut guest = match idle {
             Some(guest) => guest,
-            None => match self.instantiate(pre).await {
+            None => match self.instantiate(lane, pre).await {
                 Ok(guest) => guest,
                 Err(error) => {
                     eprintln!("instantiation failed: {error:?}");
@@ -240,7 +294,7 @@ impl Pool {
         }
         let ticks = (self.options.timeout.as_millis() / EPOCH_TICK.as_millis())
             .max(1) as u64;
-        if self.options.epoch {
+        if lane.epoch {
             guest.store.set_epoch_deadline(ticks);
         }
         let call = guest.handle.call_async(
@@ -248,7 +302,7 @@ impl Pool {
             (INCOMING_REQUEST, RESPONSE_OUTPARAM),
         );
         let outcome = tokio::time::timeout(self.options.timeout, call).await;
-        if self.options.epoch {
+        if lane.epoch {
             guest.store.set_epoch_deadline(u64::MAX / 2);
         }
         let host = guest.store.data_mut();
@@ -263,6 +317,13 @@ impl Pool {
         let failure = match outcome {
             Ok(Ok(())) if host.responded => None,
             Ok(Ok(())) => Some((500, "guest returned no response")),
+            // The epoch deadline is the same `timeout`, spent on the CPU.
+            Ok(Err(error))
+                if error.downcast_ref::<wasmtime::Trap>()
+                    == Some(&wasmtime::Trap::Interrupt) =>
+            {
+                Some((504, "request timed out"))
+            }
             Ok(Err(error)) => {
                 eprintln!("guest trapped: {error:?}");
                 Some((500, "guest trapped"))
@@ -291,7 +352,7 @@ impl Pool {
         guest.uses += 1;
         if guest.uses < self.options.max_reuse {
             guest.store.data_mut().table.clear();
-            self.idle.borrow_mut().push(guest);
+            lane.idle.borrow_mut().push(guest);
         }
         writer.write_all(out).await.ok()?;
         Some(writer)
@@ -545,8 +606,7 @@ fn listener(addr: SocketAddr) -> Result<std::net::TcpListener> {
 }
 
 fn worker(
-    engine: Engine,
-    pre: Option<InstancePre<Host>>,
+    lanes: Vec<(Engine, Option<InstancePre<Host>>, bool)>,
     options: Options,
     assets: Assets,
 ) -> Result<()> {
@@ -560,14 +620,21 @@ fn worker(
         let client = reqwest::Client::builder()
             .timeout(options.timeout)
             .build()?;
+        let lanes = lanes
+            .into_iter()
+            .map(|(engine, pre, epoch)| Lane {
+                engine,
+                pre,
+                epoch,
+                idle: RefCell::new(Vec::new()),
+            })
+            .collect();
         let pool = Rc::new(Pool {
-            engine,
-            pre,
+            lanes,
             slots: Semaphore::new(options.instances_per_thread),
             options,
             assets,
             client,
-            idle: RefCell::new(Vec::new()),
         });
         loop {
             let (stream, _) = listener.accept().await?;
@@ -576,12 +643,11 @@ fn worker(
     })
 }
 
-fn main() -> Result<()> {
-    let options = Options::parse()?;
+fn engine(options: &Options, epoch: bool) -> Result<Engine> {
     let instances = options.threads * options.instances_per_thread;
     let mut config = Config::new();
     config.cranelift_opt_level(OptLevel::Speed);
-    config.epoch_interruption(options.epoch);
+    config.epoch_interruption(epoch);
     if options.pooling {
         let mut pooling = PoolingAllocationConfig::default();
         pooling
@@ -594,41 +660,53 @@ fn main() -> Result<()> {
         config
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pooling));
     }
-    let engine = Engine::new(&config)?;
-    let pre = match (&options.module, options.static_mode) {
-        (_, true) => None,
-        (Some(path), false) => {
-            let module = Module::from_file(&engine, path)?;
-            let mut linker = Linker::new(&engine);
-            imports::link(&mut linker)?;
-            linker.define_unknown_imports_as_traps(&module)?;
-            Some(linker.instantiate_pre(&module)?)
-        }
-        (None, false) => {
-            bail!("usage: lean-wasmtime-host [options] <core.wasm>")
-        }
+    Ok(Engine::new(&config)?)
+}
+
+fn main() -> Result<()> {
+    let options = Options::parse()?;
+    let epochs: &[bool] = if !options.epoch_paths.is_empty() {
+        &[false, true]
+    } else if options.epoch {
+        &[true]
+    } else {
+        &[false]
     };
-    if options.epoch {
-        let ticker = engine.clone();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(EPOCH_TICK);
-                ticker.increment_epoch();
+    let mut lanes = Vec::new();
+    for &epoch in epochs {
+        let engine = engine(&options, epoch)?;
+        let pre = match (&options.module, options.static_mode) {
+            (_, true) => None,
+            (Some(path), false) => {
+                let module = Module::from_file(&engine, path)?;
+                let mut linker = Linker::new(&engine);
+                imports::link(&mut linker)?;
+                linker.define_unknown_imports_as_traps(&module)?;
+                Some(linker.instantiate_pre(&module)?)
             }
-        });
+            (None, false) => {
+                bail!("usage: lean-wasmtime-host [options] <core.wasm>")
+            }
+        };
+        if epoch {
+            let ticker = engine.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(EPOCH_TICK);
+                    ticker.increment_epoch();
+                }
+            });
+        }
+        lanes.push((engine, pre, epoch));
     }
     let assets =
         Assets::load(&options.assets, options.assets_cache_control.clone())?;
     let options = Arc::new(options);
     let workers: Vec<_> = (0..options.threads)
         .map(|_| {
-            let (engine, pre, options, assets) = (
-                engine.clone(),
-                pre.clone(),
-                (*options).clone(),
-                assets.clone(),
-            );
-            std::thread::spawn(move || worker(engine, pre, options, assets))
+            let (lanes, options, assets) =
+                (lanes.clone(), (*options).clone(), assets.clone());
+            std::thread::spawn(move || worker(lanes, options, assets))
         })
         .collect();
     for worker in workers {
@@ -646,6 +724,18 @@ mod tests {
             Parsed::Invalid(status) => Some(status),
             Parsed::Incomplete | Parsed::Ready(..) => None,
         }
+    }
+
+    #[test]
+    fn epoch_paths_match_whole_segments() {
+        let mut options = Options::parse_from(Vec::new()).unwrap();
+        assert!(options.epoch_for(b"/anything"));
+        options.epoch_paths = vec!["/api".into()];
+        assert!(options.epoch_for(b"/api"));
+        assert!(options.epoch_for(b"/api/add?x=1"));
+        assert!(options.epoch_for(b"/api?x=1"));
+        assert!(!options.epoch_for(b"/apiary"));
+        assert!(!options.epoch_for(b"/"));
     }
 
     #[test]

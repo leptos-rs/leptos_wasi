@@ -29,10 +29,11 @@ wasmtime-host/target/release/lean-wasmtime-host --threads 4 \
 | `--max-instance-reuse-count` | 20000 | requests per instance before it is replaced |
 | `--max-memory-mib` | 256 | linear memory limit per instance |
 | `--max-body-mib` | 16 | request body limit (413 above it) |
-| `--timeout-ms` | 30000 | wall-clock limit per request (504), also enforced by epoch interruption |
+| `--timeout-ms` | 30000 | wall-clock limit per request (504), also enforced by epoch interruption (504) |
 | `--read-timeout-ms` | 10000 | a started request must arrive in full within this (408, then close) |
 | `--idle-timeout-ms` | 60000 | close a keep-alive connection idle this long; 0 keeps it open |
 | `--no-epoch` | off | skip epoch interruption (faster SSR, but CPU loops can no longer be stopped) |
+| `--epoch-path` | none | repeatable; epoch interruption only for paths under this prefix (`/api` matches `/api` and `/api/...`). Other paths run on a second engine without epoch checks, so a CPU loop there is never stopped |
 | `--no-pooling` | off | use on-demand allocation instead of the pooling allocator |
 | `--static` | off | answer with a constant and load no wasm (host-only ceiling) |
 
@@ -103,6 +104,12 @@ Where the SSR cost goes (final code, separate run):
   fiber stacks then come from `mmap` instead of a pool.
 - `/plain`, `/json`, `/users/12345` and `/cached` stay at the host-loop
   ceiling on every variant.
+- **`--epoch-path /api`** keeps the CPU-loop stop for `/api/...` only.
+  `ab1.sh` (one worker, one CPU, 5 rounds) against the default host:
+  `/` +13.0%, `/json` +6.0%, `/cached` +8.9%; the default host with the
+  lane code but no `--epoch-path` reads −0.2% to +2.6%. The bench app's
+  `/spin` loops forever: with `--epoch-path /spin --timeout-ms 1000` it
+  returns 504 after about 1 s and the next request is served.
 
 Against native frameworks (final code, separate run, same setup):
 
