@@ -527,7 +527,21 @@ impl App {
             };
             // A status the function set (say a 400 for invalid input) must
             // be seen before a form post's success becomes a redirect.
+            // server_fn has already redirected a form post to its referer:
+            // a set success status keeps that redirect, an error drops it.
+            let redirect = reply.status.is_redirection().then(|| {
+                (reply.status, reply.headers.get(header::LOCATION).cloned())
+            });
             ResponseOptions::apply(&mut reply);
+            if let Some((status, location)) = redirect {
+                if reply.status.is_success() {
+                    reply.status = status;
+                } else if !reply.status.is_redirection()
+                    && reply.headers.get(header::LOCATION) == location.as_ref()
+                {
+                    reply.headers.remove(header::LOCATION);
+                }
+            }
             if request::headers_loaded() {
                 with_headers(|headers| {
                     forms::apply(&mut reply.status, &mut reply.headers, headers)

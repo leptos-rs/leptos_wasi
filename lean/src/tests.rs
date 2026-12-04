@@ -140,6 +140,29 @@ async fn login() -> Result<String, ServerFnError> {
     Ok(String::new())
 }
 
+#[server(input = PostUrl, prefix = "", endpoint = "signin")]
+async fn signin() -> Result<String, ServerFnError> {
+    let response = use_response();
+    response.append_header(
+        header::SET_COOKIE,
+        HeaderValue::from_static("session=1"),
+    );
+    response.set_status(StatusCode::SEE_OTHER);
+    response.redirect("/home");
+    Ok(String::new())
+}
+
+#[server(input = PostUrl, prefix = "", endpoint = "create")]
+async fn create() -> Result<String, ServerFnError> {
+    let response = use_response();
+    response.set_status(StatusCode::CREATED);
+    response.append_header(
+        header::SET_COOKIE,
+        HeaderValue::from_static("flash=created"),
+    );
+    Ok(String::new())
+}
+
 #[server(input = PostUrl, prefix = "", endpoint = "invalid")]
 async fn invalid() -> Result<String, ServerFnError> {
     use_response().set_status(StatusCode::BAD_REQUEST);
@@ -237,6 +260,8 @@ fn app() -> App {
         .server_fn::<Login>()
         .server_fn::<Stuck>()
         .server_fn::<Invalid>()
+        .server_fn::<Signin>()
+        .server_fn::<Create>()
         .server_fn::<Fails>()
         .server_fn::<Away>()
         .server_fn::<AwayGet>()
@@ -397,7 +422,24 @@ fn form_post_success_goes_back_to_the_form() {
 fn form_post_keeps_a_status_the_function_set() {
     let out = call(&app(), Method::POST, "/invalid", &Fake::form(""));
     assert_eq!(out.status(), StatusCode::BAD_REQUEST);
+    assert!(out.header(header::LOCATION).is_empty());
     assert!(out.text().contains("name is required"), "{}", out.text());
+}
+
+#[test]
+fn form_post_keeps_the_function_redirect_and_headers() {
+    let out = call(&app(), Method::POST, "/signin", &Fake::form(""));
+    assert_eq!(out.header(header::LOCATION), ["/home"]);
+    assert_eq!(out.header(header::SET_COOKIE), ["session=1"]);
+    assert!(out.status().is_redirection(), "{}", out.status());
+}
+
+#[test]
+fn form_post_success_status_becomes_a_redirect_keeping_headers() {
+    let out = call(&app(), Method::POST, "/create", &Fake::form(""));
+    assert_eq!(out.status(), StatusCode::FOUND);
+    assert_eq!(out.header(header::LOCATION), ["/form?x=1"]);
+    assert_eq!(out.header(header::SET_COOKIE), ["flash=created"]);
 }
 
 #[test]
