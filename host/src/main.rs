@@ -9,6 +9,7 @@
 
 mod assets;
 mod imports;
+mod mailbox;
 
 use std::cell::RefCell;
 use std::net::SocketAddr;
@@ -21,6 +22,7 @@ use assets::Assets;
 use imports::{
     Framing, Host, INCOMING_REQUEST, RESPONSE_OUTPARAM, write_chunk,
 };
+use mailbox::Mailbox;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -158,6 +160,7 @@ impl Options {
 struct Guest {
     store: Store<Host>,
     handle: TypedFunc<(u32, u32), ()>,
+    mailbox: Option<Mailbox>,
     uses: u64,
 }
 
@@ -216,12 +219,14 @@ impl Pool {
             .context("memory export")?;
         let realloc = instance.get_typed_func(&mut store, "cabi_realloc")?;
         let handle = instance.get_typed_func(&mut store, HANDLE)?;
+        let mailbox = Mailbox::find(&instance, &mut store, memory).await?;
         let host = store.data_mut();
         host.memory = Some(memory);
         host.realloc = Some(realloc);
         Ok(Guest {
             store,
             handle,
+            mailbox,
             uses: 0,
         })
     }
@@ -293,7 +298,17 @@ impl Pool {
         {
             host.calls = 0;
         }
-        if let Err(error) = preload_target(&mut guest.store).await {
+        let direct = guest.mailbox.is_some_and(|mailbox| {
+            let Some(memory) = guest.store.data().memory else {
+                return false;
+            };
+            mailbox.put_request(
+                memory.data_mut(&mut guest.store),
+                request.method,
+                request.target,
+            )
+        });
+        if !direct && let Err(error) = preload_target(&mut guest.store).await {
             eprintln!("guest trapped: {error:?}");
             let writer = guest.store.data_mut().writer.take()?;
             return simple(writer, out, 500, "guest trapped").await;
@@ -314,6 +329,13 @@ impl Pool {
         if lane.epoch {
             guest.store.set_epoch_deadline(u64::MAX / 2);
         }
+        let outcome = match (outcome, guest.mailbox) {
+            (Ok(Ok(())), Some(mailbox)) => {
+                take_reply(&mut guest.store, mailbox)
+                    .map_or_else(|error| Ok(Err(error)), |()| Ok(Ok(())))
+            }
+            (outcome, _) => outcome,
+        };
         let host = guest.store.data_mut();
         #[cfg(feature = "count-calls")]
         eprintln!(
@@ -581,6 +603,19 @@ async fn connection(pool: Rc<Pool>, stream: TcpStream) {
 }
 
 /// Copies the request target into guest memory before `handle` runs.
+/// Copies a reply the guest left in its mailbox into the host's response.
+fn take_reply(
+    store: &mut Store<Host>,
+    mailbox: Mailbox,
+) -> wasmtime::Result<()> {
+    let Some(memory) = store.data().memory else {
+        return Ok(());
+    };
+    let (data, host) = memory.data_and_store_mut(store);
+    mailbox.take_reply(data, host)?;
+    Ok(())
+}
+
 async fn preload_target(store: &mut Store<Host>) -> Result<()> {
     let len = imports::guest_len(store.data().target.len())?;
     let (Some(realloc), Some(memory)) =

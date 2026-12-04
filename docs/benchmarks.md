@@ -131,6 +131,10 @@ resource drops are not traced.
 | Lean adapter | 9 | 9 | 9 | 9 |
 | Original leptos_wasi | 15 | 15 | 13 | 15 |
 
+On the custom host, with the mailbox, the buffered paths above make 0 host
+calls (counted with the host's `count-calls` feature); see
+[optimizations](optimizations.md#mailbox-no-host-calls-for-ready-responses).
+
 Paths that wait add only what they wait on:
 
 | Path | Calls | Extra |

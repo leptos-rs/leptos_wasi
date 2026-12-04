@@ -61,8 +61,13 @@ host/target/release/lean-wasmtime-host --threads 4 \
 - An instance that traps, times out, runs out of memory or returns no
   response is dropped. The client gets 500 or 504 and the next request gets
   a fresh instance.
-- The request target is copied into guest memory before `handle` runs,
-  instead of through a nested `cabi_realloc` call inside the import.
+- If the module exports `lean:mailbox`, the method and target are written
+  into it before `handle` runs, and a response that was ready without
+  waiting is read back from it, so a buffered request makes no host calls.
+  Streamed or waiting responses, request headers and bodies still use the
+  `wasi:http` imports. Without the export, or for a target over 4096 bytes,
+  the target is copied into guest memory before `handle` instead of through
+  a nested `cabi_realloc` call inside the import.
 
 ## Timeouts and epoch interruption
 

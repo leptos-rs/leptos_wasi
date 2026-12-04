@@ -2,7 +2,10 @@
 
 `leptos-wasi-lean` runs a Leptos app as a `wasi:http` (Preview 2) component.
 It is designed around the number of host calls per request: a buffered `GET`
-makes 9, the minimum for reading a request and writing a response.
+makes 9, the minimum for reading a request and writing a response through
+`wasi:http`. On the [custom host](custom-host.md) it makes none, through a
+shared mailbox in guest memory (see
+[optimizations](optimizations.md#mailbox-no-host-calls-for-ready-responses)).
 
 ## Cargo features
 

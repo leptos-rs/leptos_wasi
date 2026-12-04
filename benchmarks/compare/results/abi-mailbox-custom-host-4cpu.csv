@@ -1,0 +1,70 @@
+1,base,counter page,28341
+1,base,about page,39597
+1,base,islands-router nav,39393
+1,base,get_count,166435
+1,base,increment_count,141784
+1,base,hello (GET json),358616
+1,base,static counter.js,301675
+1,cand,counter page,27796
+1,cand,about page,40668
+1,cand,islands-router nav,40639
+1,cand,get_count,183146
+1,cand,increment_count,151986
+1,cand,hello (GET json),369094
+1,cand,static counter.js,301022
+2,base,counter page,28078
+2,base,about page,40226
+2,base,islands-router nav,39923
+2,base,get_count,166572
+2,base,increment_count,140321
+2,base,hello (GET json),345829
+2,base,static counter.js,301675
+2,cand,counter page,28028
+2,cand,about page,40770
+2,cand,islands-router nav,40456
+2,cand,get_count,178637
+2,cand,increment_count,148232
+2,cand,hello (GET json),363438
+2,cand,static counter.js,300070
+3,base,counter page,28511
+3,base,about page,40776
+3,base,islands-router nav,40697
+3,base,get_count,172693
+3,base,increment_count,142803
+3,base,hello (GET json),364984
+3,base,static counter.js,301444
+3,cand,counter page,28103
+3,cand,about page,40866
+3,cand,islands-router nav,40284
+3,cand,get_count,180863
+3,cand,increment_count,150195
+3,cand,hello (GET json),363876
+3,cand,static counter.js,298828
+4,base,counter page,28289
+4,base,about page,40771
+4,base,islands-router nav,40875
+4,base,get_count,164155
+4,base,increment_count,138443
+4,base,hello (GET json),350414
+4,base,static counter.js,302127
+4,cand,counter page,28139
+4,cand,about page,40741
+4,cand,islands-router nav,40670
+4,cand,get_count,177970
+4,cand,increment_count,146759
+4,cand,hello (GET json),375245
+4,cand,static counter.js,297057
+5,base,counter page,28434
+5,base,about page,40603
+5,base,islands-router nav,40356
+5,base,get_count,173928
+5,base,increment_count,143775
+5,base,hello (GET json),356789
+5,base,static counter.js,299955
+5,cand,counter page,28363
+5,cand,about page,40922
+5,cand,islands-router nav,40847
+5,cand,get_count,182497
+5,cand,increment_count,148373
+5,cand,hello (GET json),370219
+5,cand,static counter.js,299506

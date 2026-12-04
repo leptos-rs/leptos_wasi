@@ -164,6 +164,11 @@ impl Sink {
         }
     }
 
+    /// Leaves an unused outparam to the host without a drop call.
+    pub(crate) fn forget(mut self) {
+        std::mem::forget(self.out.take());
+    }
+
     /// Ends the body. Without this the host reports a truncated response.
     pub(crate) fn finish(&mut self) {
         if let Some((body, stream)) = self.body.take() {

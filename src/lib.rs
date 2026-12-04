@@ -6,6 +6,12 @@
 //! `outgoing-body.write`, `response-outparam.set`, one
 //! `blocking-write-and-flush` and `outgoing-body.finish`.
 //!
+//! On the custom host in `host/` it costs none: the module exports a
+//! mailbox in its memory, the host writes the method and target there
+//! before `handle`, and a ready response is left there for the host to copy.
+//! Other hosts never fill the mailbox, so the same component runs
+//! unchanged on `wasmtime serve`.
+//!
 //! Request headers and body are only read from the host when a handler
 //! needs them, and the route table is built once per component instance.
 //!
@@ -15,6 +21,7 @@
 //! by then is flushed first, so slow responses stream.
 
 mod assets;
+mod direct;
 mod exec;
 mod forms;
 pub mod host;
@@ -511,6 +518,16 @@ impl App {
 
     /// Handles one request.
     pub fn handle(&self, request: IncomingRequest, out: ResponseOutparam) {
+        if let Some((method, target)) = direct::take_request() {
+            request::begin(Held::Wasi(request));
+            let mut out = direct::Direct::new(Sink::new(out));
+            self.serve(target, method, &mut out);
+            exec::reset();
+            out.finish();
+            // The custom host releases the request; a drop would be a call.
+            std::mem::forget(request::end());
+            return;
+        }
         let target = request.path_with_query().unwrap_or_default();
         let method = io::method(&request);
         request::begin(Held::Wasi(request));
@@ -914,6 +931,9 @@ impl Output for HeadOnly<'_> {
     fn end(&mut self) {
         self.0.end();
     }
+    fn send(&mut self, status: StatusCode, headers: &HeaderMap, _: Bytes) {
+        self.0.send(status, headers, Bytes::new());
+    }
 }
 
 /// Records the response status on the request span.
@@ -935,6 +955,10 @@ impl Output for Traced<'_> {
     fn end(&mut self) {
         self.0.end();
     }
+    fn send(&mut self, status: StatusCode, headers: &HeaderMap, body: Bytes) {
+        tracing::info!(status = status.as_u16(), "response");
+        self.0.send(status, headers, body);
+    }
 }
 
 /// Where a reply's head and body go.
@@ -943,6 +967,14 @@ trait Output {
     fn start(&mut self, status: StatusCode, headers: &HeaderMap);
     fn write(&mut self, bytes: &[u8]);
     fn end(&mut self);
+    /// A whole response at once.
+    fn send(&mut self, status: StatusCode, headers: &HeaderMap, body: Bytes) {
+        self.start(status, headers);
+        if !body.is_empty() {
+            self.write(&body);
+        }
+        self.end();
+    }
 }
 
 impl Output for Sink {
@@ -969,9 +1001,7 @@ fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
             if scope.is_some() {
                 ResponseOptions::apply(&mut reply);
             }
-            out.start(reply.status, &reply.headers);
-            out.write(&bytes);
-            out.end();
+            out.send(reply.status, &reply.headers, bytes);
             return;
         }
         Body::Stream(stream) => stream,
@@ -1003,9 +1033,8 @@ fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
         if scope.is_some() {
             ResponseOptions::apply(&mut reply);
         }
-        out.start(reply.status, &reply.headers);
-        out.write(only.as_deref().unwrap_or(&ready));
-        out.end();
+        let body = only.unwrap_or_else(|| ready.into());
+        out.send(reply.status, &reply.headers, body);
         return;
     }
     if let Some(first) = only {
@@ -1042,9 +1071,11 @@ fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
     if finished.is_none() && !out.borrow().started() {
         let mut out = out.borrow_mut();
         let error = internal_error();
-        out.start(error.status, &error.headers);
-        out.write(b"Internal error");
-        out.end();
+        out.send(
+            error.status,
+            &error.headers,
+            Bytes::from_static(b"Internal error"),
+        );
         return;
     }
     flush(true);

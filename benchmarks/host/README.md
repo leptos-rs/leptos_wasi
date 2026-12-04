@@ -74,6 +74,9 @@ per request; its spread is about ±3%:
 OHA=/path/to/oha ./ab1.sh out/base/<base-ref> out/cand 5 /users/12345 /cached /
 ```
 
+To compare host builds too, set `BASE_HOST` and `CANDIDATE_HOST` to the two
+binaries; both default to `HOST`.
+
 ## Recorded runs
 
 `results/` holds the raw `measurements.csv` of each run in
@@ -102,6 +105,12 @@ OHA=/path/to/oha ./ab1.sh out/base/<base-ref> out/cand 5 /users/12345 /cached /
   idle timeouts), Phase 7 guest, 5 rounds
 - `phase8-host-ab-1thread-rerun.csv`: the same with the reusable deadline
   timer, plus the Phase 8 host with `--idle-timeout-ms 0`, 3 rounds
+- `abi-mailbox-1thread.csv`: previous host and guest vs both with the
+  `lean:mailbox` ABI, `ab1.sh`, 5 rounds
+- `abi-mailbox-4thread.csv`: the same pair, 4 workers on 4 CPUs, 64
+  connections, 5 rounds
+- `abi-mailbox-fallback-1thread.csv`: previous vs mailbox host, both running
+  the previous guest (no mailbox export), 3 rounds
 
 The `/plain`, `/json`, `/users/12345` and `/cached` rows of every fast
 stack sit at about 390k req/s, which is also what the host does with no

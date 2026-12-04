@@ -3,7 +3,8 @@
 Leptos on WebAssembly servers at native speed. Two parts:
 
 - **The adapter** (`leptos-wasi-lean`, this crate): runs a Leptos app as a
-  `wasi:http` component, using 9 host calls per request.
+  `wasi:http` component, using 9 host calls per request, or none on the
+  custom host.
 - **The custom host** (`host/`): a Wasmtime server built for this adapter.
   It calls the app's handler directly instead of going through the full
   component-model HTTP stack. The app stays sandboxed, with memory limits,
