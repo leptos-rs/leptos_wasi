@@ -95,6 +95,12 @@ OHA=/path/to/oha ./ab1.sh out/base out/cand 5 /users/12345 /cached /
 - `phase7-ab-1thread.csv`: Phase 6 (`435eecc`) vs Phase 7, `ab1.sh`, 3 rounds
 - `phase7-async-1thread.csv`: Phase 7, `/` (out of order) vs the same page
   as an `SsrMode::Async` route, `ab1.sh`, 2 rounds (both sides one build)
+- `phase8-guest-ab-1thread.csv`: Phase 7 vs Phase 8 guest on the Phase 8
+  host, `ab1.sh`, 5 rounds on four paths then 5 more on `/` and `/cached`
+- `phase8-host-ab-1thread.csv`: Phase 7 host vs Phase 8 host (read and
+  idle timeouts), Phase 7 guest, 5 rounds
+- `phase8-host-ab-1thread-rerun.csv`: the same with the reusable deadline
+  timer, plus the Phase 8 host with `--idle-timeout-ms 0`, 3 rounds
 
 The `/plain`, `/json`, `/users/12345` and `/cached` rows of every fast
 stack sit at about 390k req/s, which is also what the host does with no

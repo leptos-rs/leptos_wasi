@@ -18,6 +18,7 @@ leptos_meta = { version = "0.8", features = ["ssr"], optional = true }
 server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
 wasi = "=0.14.7"
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
 [features]
 # `App::meta`: leptos_meta tags injected into `<head>`.
@@ -29,6 +30,9 @@ islands = ["leptos/islands"]
 # Client-side islands navigation: branch markers in SSR output, and an
 # `Islands-Router` request renders as a navigation.
 islands-router = ["islands", "leptos/islands-router"]
+# `request`, `server_fn` and `render` spans and a `response` event with the
+# status, for the app's own `tracing` subscriber.
+tracing = ["dep:tracing"]
 
 [workspace]
 members = [".", "bench"]

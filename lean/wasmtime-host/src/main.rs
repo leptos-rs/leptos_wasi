@@ -42,6 +42,8 @@ struct Options {
     max_memory: usize,
     max_body: usize,
     timeout: Duration,
+    read_timeout: Duration,
+    idle_timeout: Option<Duration>,
     pooling: bool,
     epoch: bool,
     static_mode: bool,
@@ -60,6 +62,8 @@ impl Options {
             max_memory: 256 << 20,
             max_body: 16 << 20,
             timeout: Duration::from_secs(30),
+            read_timeout: Duration::from_secs(10),
+            idle_timeout: Some(Duration::from_secs(60)),
             pooling: true,
             epoch: true,
             static_mode: false,
@@ -88,6 +92,15 @@ impl Options {
                 }
                 "--timeout-ms" => {
                     options.timeout = Duration::from_millis(value()?.parse()?);
+                }
+                "--read-timeout-ms" => {
+                    options.read_timeout =
+                        Duration::from_millis(value()?.parse()?);
+                }
+                "--idle-timeout-ms" => {
+                    let ms: u64 = value()?.parse()?;
+                    options.idle_timeout =
+                        (ms > 0).then(|| Duration::from_millis(ms));
                 }
                 "--no-pooling" => options.pooling = false,
                 "--no-epoch" => options.epoch = false,
@@ -338,7 +351,7 @@ fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
         return Parsed::Invalid(400);
     };
     let headers = &head[line_end + 2..];
-    let mut body_len = 0;
+    let mut body_len = None;
     for line in headers.split(|byte| *byte == b'\n') {
         let Ok(line) = std::str::from_utf8(line) else {
             continue;
@@ -347,14 +360,18 @@ fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
             continue;
         };
         if name.eq_ignore_ascii_case("content-length") {
+            // Two different lengths could be read two ways; refuse them.
             match value.trim().parse::<usize>() {
-                Ok(len) => body_len = len,
-                Err(_) => return Parsed::Invalid(400),
+                Ok(len) if body_len.is_none_or(|seen| seen == len) => {
+                    body_len = Some(len);
+                }
+                _ => return Parsed::Invalid(400),
             }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             return Parsed::Invalid(411);
         }
     }
+    let body_len = body_len.unwrap_or(0);
     if body_len > max_body {
         return Parsed::Invalid(413);
     }
@@ -371,12 +388,52 @@ fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
     Parsed::Ready(request, total)
 }
 
+/// One timer per connection, moved only when it is off by more than a
+/// tenth of the limit (at most 1 s): a fresh timer per read costs about 3%
+/// of single-thread throughput.
+struct Deadline {
+    sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+    at: tokio::time::Instant,
+}
+
+impl Deadline {
+    fn new() -> Self {
+        let at = tokio::time::Instant::now() + Duration::from_secs(86_400);
+        Self {
+            sleep: Box::pin(tokio::time::sleep_until(at)),
+            at,
+        }
+    }
+
+    /// About `limit` from now, give or take the slack.
+    fn arm(&mut self, limit: Duration) {
+        let now = tokio::time::Instant::now();
+        let slack = (limit / 10).min(Duration::from_secs(1));
+        let left = self.at.saturating_duration_since(now);
+        if left > limit || left + slack < limit {
+            self.reset(now + limit);
+        }
+    }
+
+    /// Exactly `limit` from now.
+    fn set(&mut self, limit: Duration) {
+        self.reset(tokio::time::Instant::now() + limit);
+    }
+
+    fn reset(&mut self, at: tokio::time::Instant) {
+        self.at = at;
+        self.sleep.as_mut().reset(at);
+    }
+}
+
 async fn connection(pool: Rc<Pool>, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let (mut reader, writer) = stream.into_split();
     let mut writer = Some(writer);
     let mut buf = Vec::with_capacity(8192);
     let mut out = Vec::with_capacity(8192);
+    let mut deadline = Deadline::new();
+    let mut started = false;
     loop {
         let mut start = 0;
         loop {
@@ -410,7 +467,40 @@ async fn connection(pool: Rc<Pool>, stream: TcpStream) {
         if buf.capacity() - buf.len() < 4096 {
             buf.reserve(8192);
         }
-        match reader.read_buf(&mut buf).await {
+        // A started request must arrive in full within `read_timeout` of
+        // its first bytes; between requests a connection may idle for
+        // `idle_timeout`.
+        let armed = if buf.is_empty() {
+            started = false;
+            pool.options
+                .idle_timeout
+                .map(|limit| deadline.arm(limit))
+                .is_some()
+        } else {
+            if !started {
+                started = true;
+                deadline.set(pool.options.read_timeout);
+            }
+            true
+        };
+        let read = if armed {
+            tokio::select! {
+                biased;
+                read = reader.read_buf(&mut buf) => read,
+                () = &mut deadline.sleep => {
+                    if !buf.is_empty()
+                        && let Some(writer) = writer.take()
+                    {
+                        simple(writer, &mut out, 408, imports::reason(408))
+                            .await;
+                    }
+                    return;
+                }
+            }
+        } else {
+            reader.read_buf(&mut buf).await
+        };
+        match read {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
@@ -542,4 +632,51 @@ fn main() -> Result<()> {
         worker.join().expect("worker thread")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(raw: &[u8]) -> Option<u16> {
+        match parse(raw, 1024) {
+            Parsed::Invalid(status) => Some(status),
+            Parsed::Incomplete | Parsed::Ready(..) => None,
+        }
+    }
+
+    #[test]
+    fn parses_a_request_with_a_body() {
+        let raw = b"POST /a HTTP/1.1\r\ncontent-length: 2\r\n\r\nhiGET";
+        let Parsed::Ready(request, used) = parse(raw, 1024) else {
+            panic!("not ready");
+        };
+        assert_eq!(
+            (request.method, request.target),
+            (&b"POST"[..], &b"/a"[..])
+        );
+        assert_eq!((request.body, used), (&b"hi"[..], raw.len() - 3));
+    }
+
+    #[test]
+    fn refuses_ambiguous_or_oversized_requests() {
+        let twice = b"POST / HTTP/1.1\r\ncontent-length: 1\r\ncontent-length: 2\r\n\r\n";
+        assert_eq!(status(twice), Some(400));
+        let same = b"POST / HTTP/1.1\r\ncontent-length: 1\r\ncontent-length: 1\r\n\r\nx";
+        assert_eq!(status(same), None);
+        assert_eq!(
+            status(b"POST / HTTP/1.1\r\ncontent-length: x\r\n\r\n"),
+            Some(400)
+        );
+        assert_eq!(
+            status(b"POST / HTTP/1.1\r\ncontent-length: 2000\r\n\r\n"),
+            Some(413)
+        );
+        assert_eq!(
+            status(b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n"),
+            Some(411)
+        );
+        assert_eq!(status(b"GARBAGE\r\n\r\n"), Some(400));
+        assert_eq!(status(&vec![b'a'; MAX_HEAD + 1]), Some(431));
+    }
 }

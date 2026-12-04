@@ -345,6 +345,21 @@ than `/`, from collecting it into one chunk (`phase7-async-1thread.csv`).
 - **Documentation:** a Request contract section in `lean/README.md` that
   covers limits, timeouts and which layer enforces each one.
 
+**Outcome:** the `tracing` feature adds `request`, `server_fn` and `render`
+spans and a `response` event with the status; the request path is recorded
+without its query. With the feature off nothing is compiled in. Response
+options now apply before a form post becomes a redirect, so a status the
+function set (say 400) survives, and form errors redirect back with
+`__err`. The custom host adds a 64 KiB head limit (431), rejects
+conflicting `Content-Length` (400) and chunked bodies (411), times out a
+started request after `--read-timeout-ms` (408) and closes keep-alive
+connections idle for `--idle-timeout-ms`. Gates, 1 thread, 5 rounds:
+the Phase 8 guest against Phase 7 is within 1.6% on `/json`,
+`/users/12345` and `/`; `/cached` read −3.1% and then +4.8% on a rerun
+(`phase8-guest-ab-1thread.csv`). The host with timeouts against the
+Phase 7 host read −4.8% on `/cached` once and +1.8% on a rerun, with
+`/json` within 2% both times (`phase8-host-ab-1thread*.csv`).
+
 ## Out of scope, and why
 
 | Item | Reason |

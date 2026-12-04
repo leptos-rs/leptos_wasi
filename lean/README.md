@@ -155,6 +155,40 @@ child of its parent, so keep a sibling after islands in shared layout.
 CSP, embedded `/pkg`, two routes); its README covers the build and the
 browser test.
 
+## Request contract
+
+Which layer enforces each limit. Under `wasmtime serve` or another host,
+only the adapter column applies; set the host's own limits there.
+
+| Limit | Adapter | Custom host (`wasmtime-host/`) |
+|---|---|---|
+| Request head size | n/a | 64 KiB, 431 |
+| Chunked request body | read like any body | refused, 411 |
+| Invalid or conflicting `Content-Length` | 400 | 400 |
+| Body size | `max_body`, default 16 MiB, 413 | `--max-body-mib`, default 16, 413 |
+| Slow request | `body_timeout(d)`, off, 408 | `--read-timeout-ms`, default 10 s, 408 |
+| Idle keep-alive connection | n/a | `--idle-timeout-ms`, default 60 s, closed |
+| Time per request | n/a | `--timeout-ms`, default 30 s, 504 |
+| CPU loop in the guest | n/a | epoch interruption at the same deadline, 504 |
+| Guest memory | n/a | `--max-memory-mib`, default 256; a trap gives 500 |
+| Guest trap or panic | n/a | 500; the next request still succeeds |
+| A future that can never finish | 500 | n/a |
+| Asset paths | traversal and encoding checks, 400 | same checks for `--assets` |
+| Server-function redirect targets | reduced to a same-origin path | n/a |
+
+Server functions keep the status they produce: an error is a 500, and a
+status set with `use_response()` applies before a no-JS form's success
+becomes a redirect. For a form post (`Accept: text/html` and a
+`Referer`), `server_fn` itself answers an error with a 302 back to the
+form, carrying the error in `__err` for `ActionForm`.
+
+## Tracing (`tracing` feature)
+
+Each request gets a `request` span (`method`, `path` without the query),
+a `server_fn` span (`path`) or a `render` span (`mode`), and a `response`
+event with the status. The app installs its own subscriber. Without the
+feature none of this is compiled.
+
 ## Router redirects
 
 `<Redirect>` during SSR answers 302 with the resolved path. The hook is set

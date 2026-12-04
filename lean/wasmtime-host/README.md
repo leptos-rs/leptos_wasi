@@ -30,6 +30,8 @@ wasmtime-host/target/release/lean-wasmtime-host --threads 4 \
 | `--max-memory-mib` | 256 | linear memory limit per instance |
 | `--max-body-mib` | 16 | request body limit (413 above it) |
 | `--timeout-ms` | 30000 | wall-clock limit per request (504), also enforced by epoch interruption |
+| `--read-timeout-ms` | 10000 | a started request must arrive in full within this (408, then close) |
+| `--idle-timeout-ms` | 60000 | close a keep-alive connection idle this long; 0 keeps it open |
 | `--no-epoch` | off | skip epoch interruption (faster SSR, but CPU loops can no longer be stopped) |
 | `--no-pooling` | off | use on-demand allocation instead of the pooling allocator |
 | `--static` | off | answer with a constant and load no wasm (host-only ceiling) |

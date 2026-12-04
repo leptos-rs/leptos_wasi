@@ -441,20 +441,29 @@ impl App {
         let target = request.path_with_query().unwrap_or_default();
         let method = io::method(&request);
         request::begin(Held::Wasi(request));
+        self.serve(&target, method, &mut Sink::new(out));
+        exec::reset();
+        drop(request::end());
+    }
+
+    /// Answers the current request into `out`.
+    fn serve(&self, target: &str, method: Method, out: &mut dyn Output) {
+        #[cfg(feature = "tracing")]
+        let _span = tracing::info_span!(
+            "request",
+            method = %method,
+            path = target.split('?').next().unwrap_or_default(),
+        )
+        .entered();
         let head = method == Method::HEAD;
-        let answer = self.respond(&target, method);
-        let mut sink = Sink::new(out);
-        let out: &mut dyn Output = if head {
-            &mut HeadOnly(&mut sink)
-        } else {
-            &mut sink
-        };
+        let answer = self.respond(target, method);
+        let out: &mut dyn Output = if head { &mut HeadOnly(out) } else { out };
+        #[cfg(feature = "tracing")]
+        let out = &mut Traced(out);
         match answer {
             Some((reply, scope)) => deliver(reply, scope, out),
             None => deliver(internal_error(), None, out),
         }
-        exec::reset();
-        drop(request::end());
     }
 
     fn parts(
@@ -502,17 +511,34 @@ impl App {
             let parts =
                 self.parts.then(|| self.parts(target, &method)).flatten();
             *req.method_mut() = method;
+            #[cfg(feature = "tracing")]
+            let _span = tracing::info_span!("server_fn", path).entered();
             let scope = Scope::new();
             if let Some(parts) = parts {
                 scope.owner.with(|| provide_context(parts));
             }
             let response =
                 exec::drive(Some(&scope.owner), handler(req), || {})?;
-            let (mut parts, body) = response.into_parts();
+            let (parts, body) = response.into_parts();
+            let mut reply = Reply {
+                status: parts.status,
+                headers: parts.headers,
+                body: Body::Full(Bytes::new()),
+            };
+            // A status the function set (say a 400 for invalid input) must
+            // be seen before a form post's success becomes a redirect.
+            ResponseOptions::apply(&mut reply);
             if request::headers_loaded() {
                 with_headers(|headers| {
-                    forms::apply(&mut parts.status, &mut parts.headers, headers)
+                    forms::apply(&mut reply.status, &mut reply.headers, headers)
                 });
+            } else if reply.status.is_redirection() {
+                // Not a form post, but the target is still made same-origin.
+                forms::apply(
+                    &mut reply.status,
+                    &mut reply.headers,
+                    &HeaderMap::new(),
+                );
             }
             let mut chunks = body.into_data_stream();
             // A body that is one ready chunk needs no stream at all.
@@ -534,11 +560,7 @@ impl App {
                     futures::stream::iter(ready_chunks).chain(rest),
                 ))
             };
-            let reply = Reply {
-                status: parts.status,
-                headers: parts.headers,
-                body,
-            };
+            reply.body = body;
             return Some((reply, Some(scope)));
         }
         if !get {
@@ -607,6 +629,8 @@ impl App {
             mode
         };
         let out_of_order = mode == Mode::OutOfOrder;
+        #[cfg(feature = "tracing")]
+        let _span = tracing::info_span!("render", mode = ?mode).entered();
         let html = scope.owner.with(|| {
             provide_context(RequestUrl::new(target));
             #[cfg(feature = "islands-router")]
@@ -787,6 +811,27 @@ impl Output for HeadOnly<'_> {
         self.0.start(status, headers);
     }
     fn write(&mut self, _: &[u8]) {}
+    fn end(&mut self) {
+        self.0.end();
+    }
+}
+
+/// Records the response status on the request span.
+#[cfg(feature = "tracing")]
+struct Traced<'a>(&'a mut dyn Output);
+
+#[cfg(feature = "tracing")]
+impl Output for Traced<'_> {
+    fn started(&self) -> bool {
+        self.0.started()
+    }
+    fn start(&mut self, status: StatusCode, headers: &HeaderMap) {
+        tracing::info!(status = status.as_u16(), "response");
+        self.0.start(status, headers);
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
     fn end(&mut self) {
         self.0.end();
     }

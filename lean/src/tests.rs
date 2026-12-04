@@ -37,6 +37,18 @@ impl Fake {
         })
     }
 
+    /// A browser form post from `/form`, without JavaScript.
+    fn form(body: &'static str) -> Rc<Self> {
+        let mut fake = Rc::into_inner(Self::new(body)).expect("fresh fake");
+        fake.headers
+            .insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+        fake.headers.insert(
+            header::REFERER,
+            HeaderValue::from_static("http://localhost/form?x=1"),
+        );
+        Rc::new(fake)
+    }
+
     #[cfg_attr(not(feature = "islands-router"), allow(dead_code))]
     fn with_header(name: &'static str, value: &'static str) -> Rc<Self> {
         let mut fake = Rc::into_inner(Self::new("")).expect("fresh fake");
@@ -128,6 +140,29 @@ async fn login() -> Result<String, ServerFnError> {
     Ok(String::new())
 }
 
+#[server(input = PostUrl, prefix = "", endpoint = "invalid")]
+async fn invalid() -> Result<String, ServerFnError> {
+    use_response().set_status(StatusCode::BAD_REQUEST);
+    Ok("name is required".to_owned())
+}
+
+#[server(input = PostUrl, prefix = "", endpoint = "fails")]
+async fn fails() -> Result<String, ServerFnError> {
+    Err(ServerFnError::new("boom"))
+}
+
+#[server(input = PostUrl, prefix = "", endpoint = "away")]
+async fn away() -> Result<String, ServerFnError> {
+    use_response().redirect("https://evil.example/steal");
+    Ok(String::new())
+}
+
+#[server(input = GetUrl, prefix = "", endpoint = "away-get")]
+async fn away_get() -> Result<String, ServerFnError> {
+    use_response().redirect("//evil.example/steal");
+    Ok(String::new())
+}
+
 #[server(input = GetUrl, prefix = "", endpoint = "stuck")]
 async fn stuck() -> Result<String, ServerFnError> {
     std::future::pending::<()>().await;
@@ -201,6 +236,10 @@ fn app() -> App {
         .server_fn::<Echo>()
         .server_fn::<Login>()
         .server_fn::<Stuck>()
+        .server_fn::<Invalid>()
+        .server_fn::<Fails>()
+        .server_fn::<Away>()
+        .server_fn::<AwayGet>()
         .get("/users", |id| {
             (!id.is_empty() && !id.contains('/'))
                 .then(|| Reply::text(id.to_owned()))
@@ -216,17 +255,7 @@ fn call(
 ) -> Recorded {
     let mut out = Recorded::default();
     request::begin(Held::Fake(request.clone()));
-    let head = method == Method::HEAD;
-    let answer = app.respond(target, method);
-    let sink: &mut dyn Output = if head {
-        &mut HeadOnly(&mut out)
-    } else {
-        &mut out
-    };
-    match answer {
-        Some((reply, scope)) => deliver(reply, scope, sink),
-        None => deliver(internal_error(), None, sink),
-    }
+    app.serve(target, method, &mut out);
     exec::reset();
     drop(request::end());
     assert!(out.ended, "response was not finished");
@@ -355,6 +384,49 @@ fn server_fn_redirects_and_sets_cookie() {
     assert_eq!(out.status(), StatusCode::FOUND);
     assert_eq!(out.header(header::LOCATION), ["/home"]);
     assert_eq!(out.header(header::SET_COOKIE), ["session=1"]);
+}
+
+#[test]
+fn form_post_success_goes_back_to_the_form() {
+    let out = call(&app(), Method::POST, "/echo", &Fake::form("word=hi"));
+    assert_eq!(out.status(), StatusCode::FOUND);
+    assert_eq!(out.header(header::LOCATION), ["/form?x=1"]);
+}
+
+#[test]
+fn form_post_keeps_a_status_the_function_set() {
+    let out = call(&app(), Method::POST, "/invalid", &Fake::form(""));
+    assert_eq!(out.status(), StatusCode::BAD_REQUEST);
+    assert!(out.text().contains("name is required"), "{}", out.text());
+}
+
+#[test]
+fn form_post_error_goes_back_to_the_form_with_the_error() {
+    let out = call(&app(), Method::POST, "/fails", &Fake::form(""));
+    assert_eq!(out.status(), StatusCode::FOUND);
+    let location = out.header(header::LOCATION);
+    assert!(location[0].starts_with("/form?x=1&__path=%2Ffails&__err="));
+}
+
+#[test]
+fn server_fn_error_without_a_form_is_a_500() {
+    let out = call(&app(), Method::POST, "/fails", &Fake::new(""));
+    assert_eq!(out.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(out.text().contains("boom"), "{}", out.text());
+}
+
+#[test]
+fn server_fn_redirect_is_reduced_to_a_same_origin_path() {
+    for request in [Fake::form(""), Fake::new("")] {
+        let out = call(&app(), Method::POST, "/away", &request);
+        assert_eq!(out.status(), StatusCode::FOUND);
+        assert_eq!(out.header(header::LOCATION), ["/steal"]);
+    }
+    // A GET reads no headers; the target is checked all the same.
+    let request = Fake::new("");
+    let out = call(&app(), Method::GET, "/away-get", &request);
+    assert_eq!(request.header_reads.get(), 0);
+    assert_eq!(out.header(header::LOCATION), ["/"]);
 }
 
 #[test]
@@ -962,4 +1034,90 @@ fn ssr_cost() {
         }
         println!("{name}: {best:.0} ns/request");
     }
+}
+
+/// Records span names with their fields, and `response` statuses.
+#[cfg(feature = "tracing")]
+#[derive(Default)]
+struct Recorder(
+    std::sync::Mutex<Vec<String>>,
+    std::sync::OnceLock<std::thread::ThreadId>,
+);
+
+#[cfg(feature = "tracing")]
+impl Recorder {
+    fn push(&self, line: String) {
+        if self.1.get() == Some(&std::thread::current().id()) {
+            self.0.lock().expect("recorder").push(line);
+        }
+    }
+}
+
+#[cfg(feature = "tracing")]
+struct Fields(String);
+
+#[cfg(feature = "tracing")]
+impl tracing::field::Visit for Fields {
+    fn record_debug(
+        &mut self,
+        field: &tracing::field::Field,
+        value: &dyn std::fmt::Debug,
+    ) {
+        if field.name() != "message" {
+            use std::fmt::Write;
+            let _ = write!(self.0, " {}={value:?}", field.name());
+        }
+    }
+}
+
+#[cfg(feature = "tracing")]
+impl tracing::Subscriber for &'static Recorder {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::Id {
+        let mut fields = Fields(span.metadata().name().to_owned());
+        span.record(&mut fields);
+        self.push(fields.0);
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        tracing::Id::from_u64(
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields("event".to_owned());
+        event.record(&mut fields);
+        self.push(fields.0);
+    }
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+#[cfg(feature = "tracing")]
+#[test]
+fn tracing_records_request_render_and_server_fn_spans() {
+    // A scoped subscriber misses callsites other test threads are
+    // registering at the same time, so this one is global and keeps
+    // only this thread's lines.
+    let recorder: &'static Recorder = Box::leak(Box::default());
+    let _ = recorder.1.set(std::thread::current().id());
+    tracing::subscriber::set_global_default(recorder).expect("subscriber");
+    let app = app();
+    get(&app, "/teams/red/members/7?secret=1");
+    get(&app, "/hello");
+    let lines = recorder.0.lock().expect("recorder").clone();
+    assert_eq!(
+        lines,
+        [
+            "request method=GET path=\"/teams/red/members/7\"",
+            "render mode=OutOfOrder",
+            "event status=200",
+            "request method=GET path=\"/hello\"",
+            "server_fn path=\"/hello\"",
+            "event status=200",
+        ],
+    );
 }
