@@ -38,6 +38,7 @@ const TABLE_BASE: u32 = 100;
 const ERROR_DESTINATION_NOT_FOUND: u8 = 2;
 const ERROR_CONNECTION_REFUSED: u8 = 6;
 const ERROR_CONNECTION_TIMEOUT: u8 = 8;
+const ERROR_TLS_CERTIFICATE: u8 = 13;
 const ERROR_URI_INVALID: u8 = 19;
 const ERROR_INTERNAL: u8 = 38;
 
@@ -387,6 +388,8 @@ fn error_code(error: &reqwest::Error) -> u8 {
         let message = format!("{error:?}");
         if message.contains("dns error") {
             ERROR_DESTINATION_NOT_FOUND
+        } else if message.contains("InvalidCertificate") {
+            ERROR_TLS_CERTIFICATE
         } else {
             ERROR_CONNECTION_REFUSED
         }

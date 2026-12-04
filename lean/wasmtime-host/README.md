@@ -41,8 +41,11 @@ wasmtime-host/target/release/lean-wasmtime-host --threads 4 \
 - **Fast path:** a request whose futures are ready makes the same 9 host
   calls as before; nothing async is created unless the guest polls.
 - **Async host calls:** `monotonic-clock.subscribe-duration`, `poll`,
-  `outgoing-handler.handle` (reqwest with rustls; HTTPS is untested) and the
-  incoming-response body stream. While the guest waits, its worker keeps
+  `outgoing-handler.handle` (reqwest with rustls and webpki roots) and the
+  incoming-response body stream. Checked over HTTPS against `example.com`
+  and `httpbin.org`; expired, self-signed and wrong-host certificates come
+  back as `TLS-certificate-error`, an unknown host as
+  `destination-not-found`. While the guest waits, its worker keeps
   serving other connections with other instances.
 - **Streaming:** if the guest polls after writing part of its body, the
   response switches to `transfer-encoding: chunked` and the written part
