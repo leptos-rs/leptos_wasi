@@ -1,0 +1,97 @@
+name: Lean
+
+on:
+  push:
+    branches: [main]
+    paths: ["lean/**", ".github/workflows/lean.yaml"]
+  pull_request:
+    branches: [main]
+    paths: ["lean/**", ".github/workflows/lean.yaml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  adapter:
+    name: Lean adapter / ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default features
+            features: ""
+          - name: meta, nonce, islands
+            features: meta,nonce,islands
+          - name: meta, nonce, islands-router, tracing
+            features: meta,nonce,islands-router,tracing
+    defaults:
+      run:
+        working-directory: lean
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust 1.99.0
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master
+        with:
+          toolchain: "1.99.0"
+          components: clippy, rustfmt
+          targets: wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: lean
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --features "${{ matrix.features }}" -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --features "${{ matrix.features }}"
+
+      - name: Build the benchmark guest for wasm32-wasip2
+        if: matrix.features == ''
+        run: cargo build --locked --release --target wasm32-wasip2 -p lean-parity
+
+  host:
+    name: Lean custom Wasmtime host
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lean/wasmtime-host
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust 1.99.0
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master
+        with:
+          toolchain: "1.99.0"
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: lean/wasmtime-host
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --release
