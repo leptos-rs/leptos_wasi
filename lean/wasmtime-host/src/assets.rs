@@ -6,7 +6,7 @@
 //! served and no request path ever reaches the filesystem. These requests
 //! never enter the guest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,7 +49,7 @@ impl Assets {
                 .canonicalize()
                 .with_context(|| format!("--assets {spec}: {dir}"))?;
             let mut files = HashMap::new();
-            walk(&root, &root, &mut files)?;
+            walk(&root, &root, &mut files, &mut HashSet::new())?;
             eprintln!(
                 "serving {} files under {prefix}/ from {}",
                 files.len(),
@@ -129,7 +129,12 @@ fn walk(
     root: &Path,
     dir: &Path,
     files: &mut HashMap<String, File>,
+    seen: &mut HashSet<PathBuf>,
 ) -> Result<()> {
+    // A symlink back to a directory already walked would loop forever.
+    if !seen.insert(dir.to_path_buf()) {
+        return Ok(());
+    }
     for entry in std::fs::read_dir(dir)? {
         let path: PathBuf = entry?.path().canonicalize()?;
         // A symlink that leads outside the root is skipped.
@@ -137,7 +142,7 @@ fn walk(
             continue;
         }
         if path.is_dir() {
-            walk(root, &path, files)?;
+            walk(root, &path, files, seen)?;
         } else if path.is_file() {
             let Some(key) = path
                 .strip_prefix(root)
@@ -275,6 +280,22 @@ mod tests {
                 &mut out,
             )
             .then(|| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loop_is_walked_once() {
+        let dir = std::env::temp_dir()
+            .join(format!("lean-assets-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/app.js"), "js").unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sub/up")).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let mut files = HashMap::new();
+        walk(&root, &root, &mut files, &mut HashSet::new()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["sub/app.js"]);
     }
 
     #[test]
