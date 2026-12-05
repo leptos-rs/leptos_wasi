@@ -1171,6 +1171,16 @@ fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
         );
         return;
     }
+    if finished.is_some() && !out.borrow().started() {
+        let mut reply = reply.into_inner();
+        if scope.is_some() {
+            ResponseOptions::apply(&mut reply);
+        }
+        let body = Bytes::from(buffer.into_inner());
+        out.into_inner().send(reply.status, &reply.headers, body);
+        drop(stream);
+        return;
+    }
     flush(true);
     if finished.is_some() {
         out.borrow_mut().end();

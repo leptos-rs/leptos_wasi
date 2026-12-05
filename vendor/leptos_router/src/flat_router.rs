@@ -362,11 +362,31 @@ where
 }
 
 #[derive(Debug)]
-pub(crate) struct MatchedRoute(pub String, pub AnyView);
+pub(crate) struct MatchedRoute(pub std::sync::Arc<str>, pub AnyView);
 
 impl MatchedRoute {
-    fn branch_name(&self) -> String {
-        format!("{}|{:?}", self.0, self.1.as_type_id())
+    fn branch_name(&self) -> std::sync::Arc<str> {
+        use std::{any::TypeId, cell::RefCell};
+        thread_local! {
+            static CACHE: RefCell<Vec<(TypeId, std::sync::Arc<str>, std::sync::Arc<str>)>> =
+                const { RefCell::new(Vec::new()) };
+        }
+        let tid = self.1.as_type_id();
+        let matched = &self.0;
+        CACHE.with_borrow_mut(|cache| {
+            if let Some((_, _, name)) = cache
+                .iter()
+                .find(|(id, m, _)| *id == tid && m.as_ref() == matched.as_ref())
+            {
+                return std::sync::Arc::clone(name);
+            }
+            let name: std::sync::Arc<str> =
+                format!("{matched}|{tid:?}").into();
+            if cache.len() < 256 {
+                cache.push((tid, std::sync::Arc::clone(matched), std::sync::Arc::clone(&name)));
+            }
+            name
+        })
     }
 }
 
@@ -533,7 +553,7 @@ where
                     })
                     .now_or_never()
                     .expect("async route used in SSR");
-                let view = MatchedRoute(id, view);
+                let view = MatchedRoute(std::sync::Arc::from(id), view);
                 view.into_any()
             }
         };

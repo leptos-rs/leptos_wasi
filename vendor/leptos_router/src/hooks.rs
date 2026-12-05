@@ -107,9 +107,15 @@ where
     let query_map = use_query_map();
     let navigate = use_navigate();
     let location = use_location();
+    #[cfg(not(feature = "ssr"))]
     let RouterContext {
         query_mutations, ..
     } = expect_context();
+    #[cfg(feature = "ssr")]
+    let query_mutations = {
+        let RouterContext { server, .. } = expect_context();
+        server.query_mutations.get_or_init(Default::default).clone()
+    };
 
     let get = Memo::new({
         let key = key.clone_inplace();
@@ -169,34 +175,39 @@ pub(crate) fn use_router() -> RouterContext {
 /// Returns the current [`Location`], which contains reactive variables
 #[track_caller]
 pub fn use_location() -> Location {
-    let RouterContext {
-        location,
-        #[cfg(feature = "ssr")]
-        current_url,
-        #[cfg(feature = "ssr")]
-        state,
-        #[cfg(feature = "ssr")]
-        owner,
-        ..
-    } = use_context().expect("Tried to access Location outside a <Router>.");
     #[cfg(not(feature = "ssr"))]
-    return location;
+    {
+        let RouterContext { location, .. } =
+            use_context().expect("Tried to access Location outside a <Router>.");
+        return location;
+    }
     #[cfg(feature = "ssr")]
-    location
-        .get_or_init(|| {
-            let state = state.get_or_init(|| {
-                reactive_graph::signal::ArcRwSignal::new(
-                    crate::location::State::new(None),
-                )
-            });
-            let new =
-                || Location::new(current_url.read_only(), state.read_only());
-            match owner.as_ref().and_then(|owner| owner.upgrade()) {
-                Some(owner) => owner.with(new),
-                None => new(),
-            }
-        })
-        .clone()
+    {
+        let RouterContext {
+            current_url,
+            server,
+            owner,
+            ..
+        } = use_context()
+            .expect("Tried to access Location outside a <Router>.");
+        server
+            .location
+            .get_or_init(|| {
+                let state = server.state.get_or_init(|| {
+                    reactive_graph::signal::ArcRwSignal::new(
+                        crate::location::State::new(None),
+                    )
+                });
+                let new = || {
+                    Location::new(current_url.read_only(), state.read_only())
+                };
+                match owner.as_ref().and_then(|owner| owner.upgrade()) {
+                    Some(owner) => owner.with(new),
+                    None => new(),
+                }
+            })
+            .clone()
+    }
 }
 
 pub(crate) type RawParamsMap = ArcMemo<ParamsMap>;

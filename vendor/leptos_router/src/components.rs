@@ -114,21 +114,30 @@ where
         current_url,
         #[cfg(not(feature = "ssr"))]
         location,
-        #[cfg(feature = "ssr")]
-        location: std::sync::Arc::new(std::sync::OnceLock::new()),
         #[cfg(not(feature = "ssr"))]
         state,
+        #[cfg(not(feature = "ssr"))]
+        query_mutations: Default::default(),
         #[cfg(feature = "ssr")]
-        state: std::sync::Arc::new(std::sync::OnceLock::new()),
+        server: std::sync::Arc::new(ServerRouterLazy::default()),
         #[cfg(feature = "ssr")]
         owner: Owner::current().map(|owner| owner.downgrade()),
         set_is_routing,
-        query_mutations: Default::default(),
         location_provider,
     });
 
     let children = children.into_inner();
     children()
+}
+
+#[cfg(feature = "ssr")]
+#[derive(Default)]
+pub(crate) struct ServerRouterLazy {
+    pub location: std::sync::OnceLock<Location>,
+    pub state: std::sync::OnceLock<ArcRwSignal<State>>,
+    pub query_mutations: std::sync::OnceLock<
+        ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,
+    >,
 }
 
 #[derive(Clone)]
@@ -137,20 +146,19 @@ pub(crate) struct RouterContext {
     pub current_url: ArcRwSignal<Url>,
     #[cfg(not(feature = "ssr"))]
     pub location: Location,
-    #[cfg(feature = "ssr")]
-    pub location: std::sync::Arc<std::sync::OnceLock<Location>>,
     #[cfg(not(feature = "ssr"))]
     pub state: ArcRwSignal<State>,
+    #[cfg(not(feature = "ssr"))]
+    pub query_mutations:
+        ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,
     #[cfg(feature = "ssr")]
-    pub state: std::sync::Arc<std::sync::OnceLock<ArcRwSignal<State>>>,
+    pub server: std::sync::Arc<ServerRouterLazy>,
     /// The scope `location` is created in, whichever descendant asks for
     /// it first: its signals must live as long as the router. Weak,
     /// because that scope owns this context.
     #[cfg(feature = "ssr")]
     pub owner: Option<reactive_graph::owner::WeakOwner>,
     pub set_is_routing: Option<SignalSetter<bool>>,
-    pub query_mutations:
-        ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,
     pub location_provider: Option<BrowserUrl>,
 }
 
@@ -175,8 +183,16 @@ impl RouterContext {
                 return;
             }
         };
+        #[cfg(not(feature = "ssr"))]
         let query_mutations =
             mem::take(&mut *self.query_mutations.write_value());
+        #[cfg(feature = "ssr")]
+        let query_mutations = self
+            .server
+            .query_mutations
+            .get()
+            .map(|qm| mem::take(&mut *qm.write_value()))
+            .unwrap_or_default();
         if !query_mutations.is_empty() {
             for (key, value) in query_mutations {
                 if let Some(value) = value {
@@ -205,6 +221,7 @@ impl RouterContext {
         #[cfg(feature = "ssr")]
         {
             let state = self
+                .server
                 .state
                 .get_or_init(|| ArcRwSignal::new(State::new(None)));
             if options.state != state.get_untracked() {
@@ -241,11 +258,14 @@ impl RouterContext {
 
 impl Debug for RouterContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RouterContext")
-            .field("base", &self.base)
-            .field("current_url", &self.current_url)
-            .field("location", &self.location)
-            .finish_non_exhaustive()
+        let mut s = f.debug_struct("RouterContext");
+        s.field("base", &self.base)
+            .field("current_url", &self.current_url);
+        #[cfg(not(feature = "ssr"))]
+        s.field("location", &self.location);
+        #[cfg(feature = "ssr")]
+        s.field("location", &self.server.location);
+        s.finish_non_exhaustive()
     }
 }
 

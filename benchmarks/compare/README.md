@@ -52,60 +52,45 @@ non-200 status is rejected.
 
 ## Results
 
-### Latest custom host (after mailbox ABI and one-scan `<head>`)
+### Latest five-server comparison
 
-8-CPU x86-64 VM, Wasmtime 50, `oha`, median of 5 rounds (`./ab-custom-host.sh`), req/s.
-The other servers below were not re-measured for PR #59 and PR #60.
-
-| Endpoint | 4 CPUs (64 conn) | 1 CPU (16 conn) |
-|---|---:|---:|
-| counter page | 33,725 | 8,514 |
-| about page | 52,678 | 13,117 |
-| islands-router nav | 52,854 | 13,157 |
-| get_count | 180,402 | 51,552 |
-| increment_count | 146,543 | 43,633 |
-| hello (GET json) | 370,969 | 85,807 |
-| static counter.js | 291,878 | 77,915 |
-
-Raw data: `results/head-scan-custom-host-4cpu.csv`, `results/head-scan-custom-host-1cpu.csv`.
-
-### Five-server baseline (before mailbox ABI and one-scan `<head>`)
-
-8-CPU x86-64 VM, Wasmtime 50, oha. Median of 3 rounds, req/s (p99).
+8-CPU x86-64 VM, Wasmtime 50.0.0, `oha`, median of 3 rotated rounds (`bench.py`), req/s (p99).
 
 **4 server CPUs, 64 connections**
 
 | Endpoint | Axum | ntex | leptos_wasi (wasmtime serve) | lean (wasmtime serve) | lean (custom host) |
 |---|---:|---:|---:|---:|---:|
-| counter page | 33,248 (3.47 ms) | 32,894 (3.32 ms) | 21,379 (6.15 ms) | 19,886 (5.74 ms) | 31,128 (2.55 ms) |
-| about page | 49,835 (2.35 ms) | 46,401 (2.35 ms) | 26,286 (4.95 ms) | 23,860 (4.73 ms) | 46,720 (1.63 ms) |
-| islands-router nav | 49,671 (2.32 ms) | 46,123 (2.36 ms) | 26,033 (5.00 ms) | 23,479 (4.88 ms) | 46,356 (2.01 ms) |
-| get_count | 233,422 (0.49 ms) | 287,668 (0.35 ms) | 53,855 (2.46 ms) | 63,731 (1.98 ms) | 166,816 (0.56 ms) |
-| increment_count | 218,837 (0.57 ms) | 254,348 (0.39 ms) | 46,371 (2.86 ms) | 60,091 (2.19 ms) | 138,688 (0.62 ms) |
-| hello (GET json) | 241,050 (0.48 ms) | 295,810 (0.35 ms) | 61,167 (2.14 ms) | 96,706 (1.32 ms) | 341,742 (0.57 ms) |
-| static counter.js | 29,435 (3.76 ms) | 35,702 (5.52 ms) | 22,698 (5.55 ms) | 50,456 (2.25 ms) | 297,796 (3.14 ms) |
+| counter page | 31,735 (3.73 ms) | 31,617 (3.61 ms) | 22,104 (5.58 ms) | 35,620 (3.48 ms) | 61,584 (1.69 ms) |
+| about page | 49,402 (2.37 ms) | 45,588 (2.65 ms) | 25,951 (4.97 ms) | 51,120 (2.46 ms) | 108,760 (0.98 ms) |
+| islands-router nav | 48,086 (2.43 ms) | 45,709 (2.36 ms) | 24,801 (5.24 ms) | 46,575 (2.83 ms) | 107,127 (1.01 ms) |
+| get_count | 220,238 (0.56 ms) | 268,515 (0.44 ms) | 51,842 (2.51 ms) | 66,541 (1.96 ms) | 275,087 (0.47 ms) |
+| increment_count | 216,761 (0.60 ms) | 250,951 (0.49 ms) | 44,059 (3.00 ms) | 57,494 (2.26 ms) | 232,445 (0.51 ms) |
+| hello (GET json) | 235,802 (0.57 ms) | 274,552 (0.43 ms) | 59,889 (2.25 ms) | 95,943 (1.36 ms) | 356,857 (1.25 ms) |
+| static counter.js | 27,624 (4.03 ms) | 35,428 (5.28 ms) | 22,112 (5.61 ms) | 49,065 (2.35 ms) | 296,339 (3.18 ms) |
 
 **1 server CPU, 16 connections**
 
 | Endpoint | Axum | ntex | leptos_wasi (wasmtime serve) | lean (wasmtime serve) | lean (custom host) |
 |---|---:|---:|---:|---:|---:|
-| counter page | 8,647 (2.11 ms) | 8,194 (3.34 ms) | 5,536 (4.87 ms) | 5,081 (4.66 ms) | 7,780 (2.14 ms) |
-| about page | 13,412 (1.36 ms) | 11,674 (2.37 ms) | 6,745 (3.96 ms) | 6,195 (4.13 ms) | 11,708 (1.45 ms) |
-| islands-router nav | 13,146 (1.38 ms) | 11,620 (2.38 ms) | 6,180 (4.22 ms) | 6,163 (3.74 ms) | 11,597 (1.45 ms) |
-| get_count | 69,047 (0.28 ms) | 70,425 (0.32 ms) | 12,740 (1.53 ms) | 16,883 (1.26 ms) | 50,892 (0.34 ms) |
-| increment_count | 61,507 (0.31 ms) | 61,564 (0.38 ms) | 12,430 (2.04 ms) | 15,446 (1.58 ms) | 43,034 (0.40 ms) |
-| hello (GET json) | 71,026 (0.26 ms) | 71,687 (0.32 ms) | 15,496 (1.50 ms) | 26,691 (0.95 ms) | 82,256 (0.22 ms) |
-| static counter.js | 15,888 (2.04 ms) | 11,303 (8.67 ms) | 6,644 (4.22 ms) | 14,281 (1.57 ms) | 79,523 (0.23 ms) |
+| counter page | 8,520 (2.83 ms) | 8,067 (3.36 ms) | 5,549 (5.22 ms) | 8,982 (3.18 ms) | 14,449 (1.55 ms) |
+| about page | 13,372 (1.53 ms) | 11,411 (2.54 ms) | 6,878 (4.24 ms) | 11,532 (2.35 ms) | 26,489 (0.92 ms) |
+| islands-router nav | 12,960 (1.92 ms) | 10,713 (2.86 ms) | 6,435 (4.20 ms) | 11,410 (2.27 ms) | 26,888 (0.86 ms) |
+| get_count | 68,979 (0.32 ms) | 68,208 (0.36 ms) | 12,989 (2.00 ms) | 14,757 (1.51 ms) | 67,062 (0.36 ms) |
+| increment_count | 61,518 (0.40 ms) | 60,743 (0.38 ms) | 11,235 (2.25 ms) | 12,894 (1.86 ms) | 59,515 (0.30 ms) |
+| hello (GET json) | 71,344 (0.27 ms) | 70,153 (0.32 ms) | 15,301 (1.81 ms) | 23,249 (1.26 ms) | 90,189 (0.24 ms) |
+| static counter.js | 15,825 (2.08 ms) | 10,940 (8.42 ms) | 5,688 (5.25 ms) | 13,345 (1.96 ms) | 79,680 (0.29 ms) |
 
-Peak RSS (4 CPUs): Axum 13 MiB, ntex 19 MiB, each Wasmtime server about
-71 MiB.
+Peak RSS:
+- 4 CPUs: Axum 12.6 MiB, ntex 19.8 MiB, original `leptos_wasi` 66.3 MiB, lean (`wasmtime serve`) 67.8 MiB, lean (custom host) 73.8 MiB.
+- 1 CPU: Axum 8.2 MiB, ntex 9.2 MiB, original `leptos_wasi` 37.6 MiB, lean (`wasmtime serve`) 36.9 MiB, lean (custom host) 54.6 MiB.
+
+Raw data: `results/4cpu/measurements.csv`, `results/1cpu/measurements.csv`.
 
 Notes:
 - The custom host serves `/pkg` natively (`--assets`), before the guest
   runs, so its static row measures the host, not Leptos.
 - The `hello` row on the custom host and the static rows at 4 CPUs are near
   what one `oha` process on 4 CPUs can send; they are not a ranking.
-- On the pages, the lean adapter on `wasmtime serve` is 7–10% behind the
-  original leptos_wasi. In a one-CPU A/B of `/` (16 connections), the
-  original did 5,813 req/s, lean 5,081, and lean without `.meta()` 5,330.
-  The rest of the gap is not explained yet.
+- On stock `wasmtime serve`, the lean adapter now beats the original
+  `leptos_wasi` on all 7/7 endpoints (1.61× on the counter page and 1.97× on
+  the about page at 4 CPUs; 1.62× and 1.68× at 1 CPU).

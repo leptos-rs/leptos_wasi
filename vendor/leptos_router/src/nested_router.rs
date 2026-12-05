@@ -357,28 +357,20 @@ where
                 outer_owner,
                 current_url,
                 fallback,
-                base,
                 ..
             } = self;
             let url_signal = current_url.clone();
             let current_url = current_url.read_untracked();
 
-            let mut outlets = Vec::new();
             let new_match = routes.match_route(current_url.path());
             let view = match new_match {
                 None => Either::Left(fallback()),
-                Some(route) => {
-                    route.server_nested_route(
-                        &url_signal,
-                        base,
-                        Vec::new(),
-                        String::new(),
-                        &mut outlets,
-                        &outer_owner,
-                    );
-
-                    Either::Right(top_level_outlet(&outlets, &outer_owner))
-                }
+                Some(route) => Either::Right(route.server_nested_route(
+                    &url_signal,
+                    Vec::new(),
+                    String::new(),
+                    outer_owner.child(),
+                )),
             };
             view.to_html_with_buf(
                 buf,
@@ -405,35 +397,20 @@ where
             outer_owner,
             current_url,
             fallback,
-            base,
             ..
         } = self;
         let url_signal = current_url.clone();
         let current_url = current_url.read_untracked();
 
-        let mut outlets = Vec::new();
         let new_match = routes.match_route(current_url.path());
         let view = match new_match {
             None => Either::Left(fallback()),
-            Some(route) => {
-                route.server_nested_route(
-                    &url_signal,
-                    base,
-                    Vec::new(),
-                    String::new(),
-                    &mut outlets,
-                    &outer_owner,
-                );
-
-                let preload_owners = outlets
-                    .iter()
-                    .map(|o| o.preload_owner.clone())
-                    .collect::<Vec<_>>();
-                outer_owner
-                    .with(|| Owner::on_cleanup(move || drop(preload_owners)));
-
-                Either::Right(top_level_outlet(&outlets, &outer_owner))
-            }
+            Some(route) => Either::Right(route.server_nested_route(
+                &url_signal,
+                Vec::new(),
+                String::new(),
+                outer_owner.child(),
+            )),
         };
         view.to_html_async_with_buf::<OUT_OF_ORDER>(
             buf,
@@ -607,19 +584,27 @@ impl Clone for RouteContext {
 }
 
 trait AddNestedRoute {
-    /// Server rendering only. Does what `build_nested_route` followed by
-    /// polling its loaders does, without per-route memos, a per-route copy
-    /// of the URL, or boxed loader futures: the match cannot change during
-    /// one render.
+    /// Server rendering only. Renders the matched route directly in a
+    /// single route owner without client-side signals, triggers, mutexes, or
+    /// boxed `Suspend` futures for synchronous views.
     fn server_nested_route(
         self,
         url: &ArcRwSignal<Url>,
-        base: Option<Oco<'static, str>>,
         parent_params: Vec<(Cow<'static, str>, String)>,
         parent_matched: String,
-        outlets: &mut Vec<RouteContext>,
-        outer_owner: &Owner,
-    );
+        route_owner: Owner,
+    ) -> ServerRouteView;
+
+    /// Server rendering only. Converts a matched child route into a reusable
+    /// factory so `Outlet` can be evaluated more than once (e.g. during
+    /// `Suspense` resource registration and final rendering, or across
+    /// multiple outlets in a layout).
+    fn server_nested_route_fn(
+        self,
+        url: &ArcRwSignal<Url>,
+        parent_params: Vec<(Cow<'static, str>, String)>,
+        parent_matched: String,
+    ) -> ServerViewFn;
 
     fn build_nested_route(
         self,
@@ -652,89 +637,102 @@ where
     fn server_nested_route(
         self,
         url: &ArcRwSignal<Url>,
-        base: Option<Oco<'static, str>>,
         mut all_params: Vec<(Cow<'static, str>, String)>,
         mut all_matched: String,
-        outlets: &mut Vec<RouteContext>,
-        outer_owner: &Owner,
-    ) {
+        route_owner: Owner,
+    ) -> ServerRouteView {
         let own_params = self.to_params();
-        all_params.extend(own_params.iter().cloned());
-        all_matched.push_str(self.as_matched());
-        let route = ServerRoute {
-            params: Arc::new(all_params.iter().cloned().collect()),
-            matched: Arc::from(all_matched.as_str()),
-        };
-
-        let outlet = RouteContext {
-            id: self.as_id(),
-            url: url.clone(),
-            trigger: ArcTrigger::new(),
-            params: ArcRwSignal::new(own_params.into_iter().collect()),
-            matched: ArcRwSignal::new(self.as_matched().to_string()),
-            view_fn: Arc::new(Mutex::new(Box::new(|_owner| {
-                Suspend::new(Box::pin(async { ().into_any() }))
-            }))),
-            base: base.clone(),
-            child: ChildRoute(Arc::new(Mutex::new(None))),
-            owner: Arc::new(Mutex::new(None)),
-            preload_owner: outer_owner.child(),
-        };
-        if let Some(parent) = outlets.last() {
-            *parent.child.0.lock().or_poisoned() = Some(outlet.clone());
+        if !own_params.is_empty() {
+            all_params.extend(own_params);
         }
-        outlets.push(outlet.clone());
+        let own_matched = self.as_matched();
+        if !own_matched.is_empty() {
+            all_matched.push_str(own_matched);
+        }
+        let params = if all_params.is_empty() {
+            static EMPTY_PARAMS: std::sync::OnceLock<Arc<ParamsMap>> =
+                std::sync::OnceLock::new();
+            Arc::clone(EMPTY_PARAMS.get_or_init(|| Arc::new(ParamsMap::default())))
+        } else {
+            Arc::new(all_params.iter().cloned().collect())
+        };
+        let matched: Arc<str> = if all_matched.is_empty() {
+            static EMPTY_MATCHED: std::sync::OnceLock<Arc<str>> =
+                std::sync::OnceLock::new();
+            Arc::clone(EMPTY_MATCHED.get_or_init(|| Arc::from("")))
+        } else {
+            Arc::from(all_matched.as_str())
+        };
+        let route = ServerRoute {
+            params,
+            matched: Arc::clone(&matched),
+        };
 
         let (view, child) = self.into_view_and_child();
+        let child_route = ServerChildRoute(child.map(|child| {
+            child.server_nested_route_fn(url, all_params, all_matched)
+        }));
+        render_server_route(
+            view,
+            matched,
+            route,
+            url.clone(),
+            child_route,
+            route_owner,
+        )
+    }
 
-        provide_context(route.clone());
-        provide_context(url.clone());
-        outlet
-            .preload_owner
-            .with(|| {
-                provide_context(route.clone());
-                provide_context(url.clone());
-                ScopedFuture::new(view.preload())
-            })
-            .now_or_never()
-            .expect("async routes not supported in SSR");
-
-        let route_owner = Arc::clone(&outlet.owner);
-        let child_outlet = outlet.child.clone();
-        let url_signal = url.clone();
-        *outlet.view_fn.lock().or_poisoned() =
-            Box::new(move |owner_where_used| {
-                *route_owner.lock().or_poisoned() =
-                    Some(owner_where_used.clone());
-                let view = view.clone();
-                let child = child_outlet.clone();
-                let route = route.clone();
-                let url = url_signal.clone();
-                owner_where_used.with(|| {
-                    Suspend::new(Box::pin(async move {
-                        provide_context(child);
-                        provide_context(url);
-                        let matched = route.matched.to_string();
-                        provide_context(route);
-                        let view =
-                            SendWrapper::new(ScopedFuture::new(view.choose()));
-                        let view = view.await;
-                        OwnedView::new(MatchedRoute(matched, view)).into_any()
-                    })
-                        as Pin<Box<dyn Future<Output = AnyView> + Send>>)
-                })
-            });
-
-        if let Some(child) = child {
-            child.server_nested_route(
-                url,
-                base,
-                all_params,
-                all_matched,
-                outlets,
-                outer_owner,
-            );
+    fn server_nested_route_fn(
+        self,
+        url: &ArcRwSignal<Url>,
+        mut all_params: Vec<(Cow<'static, str>, String)>,
+        mut all_matched: String,
+    ) -> ServerViewFn {
+        let own_params = self.to_params();
+        if !own_params.is_empty() {
+            all_params.extend(own_params);
         }
+        let own_matched = self.as_matched();
+        if !own_matched.is_empty() {
+            all_matched.push_str(own_matched);
+        }
+        let params = if all_params.is_empty() {
+            static EMPTY_PARAMS: std::sync::OnceLock<Arc<ParamsMap>> =
+                std::sync::OnceLock::new();
+            Arc::clone(
+                EMPTY_PARAMS.get_or_init(|| Arc::new(ParamsMap::default())),
+            )
+        } else {
+            Arc::new(all_params.iter().cloned().collect())
+        };
+        let matched: Arc<str> = if all_matched.is_empty() {
+            static EMPTY_MATCHED: std::sync::OnceLock<Arc<str>> =
+                std::sync::OnceLock::new();
+            Arc::clone(EMPTY_MATCHED.get_or_init(|| Arc::from("")))
+        } else {
+            Arc::from(all_matched.as_str())
+        };
+        let route = ServerRoute {
+            params,
+            matched: Arc::clone(&matched),
+        };
+        let (view, child) = self.into_view_and_child();
+        let child_route = ServerChildRoute(child.map(|child| {
+            child.server_nested_route_fn(url, all_params, all_matched)
+        }));
+        let url_signal = url.clone();
+        let view = Mutex::new(view);
+        Arc::new(move |child_owner| {
+            let view = view.lock().or_poisoned().clone_isolated();
+            render_server_route(
+                view,
+                Arc::clone(&matched),
+                route.clone(),
+                url_signal.clone(),
+                child_route.clone(),
+                child_owner,
+            )
+        })
     }
 
     fn build_nested_route(
@@ -869,7 +867,7 @@ where
                                     );
                                     let view = view.await;
                                     let view = MatchedRoute(
-                                        matched.0.get_untracked(),
+                                        Arc::from(matched.0.get_untracked()),
                                         view,
                                     );
 
@@ -1183,21 +1181,344 @@ fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
     })
 }
 
+fn render_server_route<V: ChooseView>(
+    view: V,
+    matched: Arc<str>,
+    route: ServerRoute,
+    url: ArcRwSignal<Url>,
+    child_route: ServerChildRoute,
+    route_owner: Owner,
+) -> ServerRouteView {
+    let chosen = route_owner.with(|| {
+        provide_context(child_route);
+        provide_context(url);
+        provide_context(route);
+        view.preload()
+            .now_or_never()
+            .expect("async routes not supported in SSR");
+        view.try_choose_sync()
+    });
+    match chosen {
+        Some(view) => ServerRouteView::Ready(OwnedView::new_with_owner(
+            MatchedRoute(matched, view),
+            route_owner,
+        )),
+        None => ServerRouteView::Pending(
+            Suspend::new(Box::pin(async move {
+                let fut = route_owner
+                    .with(|| SendWrapper::new(ScopedFuture::new(view.choose())));
+                let view = fut.await;
+                OwnedView::new_with_owner(
+                    MatchedRoute(matched, view),
+                    route_owner,
+                )
+                .into_any()
+            }) as Pin<Box<dyn Future<Output = AnyView> + Send>>)
+            .into_any(),
+        ),
+    }
+}
+
+type ServerViewFn = Arc<dyn Fn(Owner) -> ServerRouteView + Send + Sync>;
+
+#[derive(Clone)]
+struct ServerChildRoute(Option<ServerViewFn>);
+
+enum ServerRouteView {
+    Ready(OwnedView<MatchedRoute>),
+    Pending(AnyView),
+}
+
+impl Render for ServerRouteView {
+    type State = ();
+
+    fn build(self) -> Self::State {
+        unreachable!("ServerRouteView is only rendered on the server")
+    }
+
+    fn rebuild(self, _state: &mut Self::State) {
+        unreachable!("ServerRouteView is only rendered on the server")
+    }
+}
+
+impl AddAnyAttr for ServerRouteView {
+    type Output<SomeNewAttr: leptos::attr::Attribute> = Self;
+
+    fn add_any_attr<NewAttr: leptos::attr::Attribute>(
+        self,
+        attr: NewAttr,
+    ) -> Self::Output<NewAttr>
+    where
+        Self::Output<NewAttr>: RenderHtml,
+    {
+        match self {
+            Self::Ready(view) => Self::Ready(view.add_any_attr(attr)),
+            Self::Pending(view) => {
+                Self::Pending(view.add_any_attr(attr).into_any())
+            }
+        }
+    }
+}
+
+impl RenderHtml for ServerRouteView {
+    type AsyncOutput = Self;
+    type Owned = Self;
+
+    const MIN_LENGTH: usize = 0;
+
+    fn dry_resolve(&mut self) {
+        match self {
+            Self::Ready(view) => view.dry_resolve(),
+            Self::Pending(view) => view.dry_resolve(),
+        }
+    }
+
+    async fn resolve(self) -> Self::AsyncOutput {
+        match self {
+            Self::Ready(view) => Self::Ready(view.resolve().await),
+            Self::Pending(view) => Self::Pending(view.resolve().await),
+        }
+    }
+
+    fn into_owned(self) -> Self::Owned {
+        self
+    }
+
+    fn to_html_with_buf(
+        self,
+        buf: &mut String,
+        position: &mut Position,
+        escape: bool,
+        mark_branches: bool,
+        extra_attrs: Vec<AnyAttribute>,
+    ) {
+        match self {
+            Self::Ready(view) => view.to_html_with_buf(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+            Self::Pending(view) => view.to_html_with_buf(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+        }
+    }
+
+    fn to_html_async_with_buf<const OUT_OF_ORDER: bool>(
+        self,
+        buf: &mut StreamBuilder,
+        position: &mut Position,
+        escape: bool,
+        mark_branches: bool,
+        extra_attrs: Vec<AnyAttribute>,
+    ) where
+        Self: Sized,
+    {
+        match self {
+            Self::Ready(view) => view.to_html_async_with_buf::<OUT_OF_ORDER>(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+            Self::Pending(view) => view.to_html_async_with_buf::<OUT_OF_ORDER>(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+        }
+    }
+
+    fn hydrate<const FROM_SERVER: bool>(
+        self,
+        _cursor: &Cursor,
+        _position: &PositionState,
+    ) -> Self::State {
+        unreachable!("ServerRouteView is only rendered on the server")
+    }
+}
+
+enum OutletView<C> {
+    Server(Option<ServerRouteView>),
+    Client(C),
+}
+
+impl<C: Render> Render for OutletView<C> {
+    type State = C::State;
+
+    fn build(self) -> Self::State {
+        match self {
+            Self::Client(c) => c.build(),
+            Self::Server(_) => {
+                unreachable!("ServerRouteView is only rendered on the server")
+            }
+        }
+    }
+
+    fn rebuild(self, state: &mut Self::State) {
+        match self {
+            Self::Client(c) => c.rebuild(state),
+            Self::Server(_) => {
+                unreachable!("ServerRouteView is only rendered on the server")
+            }
+        }
+    }
+}
+
+impl<C: RenderHtml> AddAnyAttr for OutletView<C> {
+    type Output<SomeNewAttr: leptos::attr::Attribute> =
+        OutletView<C::Output<SomeNewAttr>>;
+
+    fn add_any_attr<NewAttr: leptos::attr::Attribute>(
+        self,
+        attr: NewAttr,
+    ) -> Self::Output<NewAttr>
+    where
+        Self::Output<NewAttr>: RenderHtml,
+    {
+        match self {
+            Self::Server(s) => {
+                OutletView::Server(s.map(|v| v.add_any_attr(attr)))
+            }
+            Self::Client(c) => OutletView::Client(c.add_any_attr(attr)),
+        }
+    }
+}
+
+impl<C: RenderHtml> RenderHtml for OutletView<C> {
+    type AsyncOutput = OutletView<C::AsyncOutput>;
+    type Owned = OutletView<C::Owned>;
+
+    const MIN_LENGTH: usize = 0;
+
+    fn dry_resolve(&mut self) {
+        match self {
+            Self::Server(s) => {
+                if let Some(s) = s {
+                    s.dry_resolve();
+                }
+            }
+            Self::Client(c) => c.dry_resolve(),
+        }
+    }
+
+    async fn resolve(self) -> Self::AsyncOutput {
+        match self {
+            Self::Server(s) => {
+                OutletView::Server(match s {
+                    Some(s) => Some(s.resolve().await),
+                    None => None,
+                })
+            }
+            Self::Client(c) => OutletView::Client(c.resolve().await),
+        }
+    }
+
+    fn into_owned(self) -> Self::Owned {
+        match self {
+            Self::Server(s) => OutletView::Server(s),
+            Self::Client(c) => OutletView::Client(c.into_owned()),
+        }
+    }
+
+    fn to_html_with_buf(
+        self,
+        buf: &mut String,
+        position: &mut Position,
+        escape: bool,
+        mark_branches: bool,
+        extra_attrs: Vec<AnyAttribute>,
+    ) {
+        match self {
+            Self::Server(s) => s.to_html_with_buf(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+            Self::Client(c) => c.to_html_with_buf(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+        }
+    }
+
+    fn to_html_async_with_buf<const OUT_OF_ORDER: bool>(
+        self,
+        buf: &mut StreamBuilder,
+        position: &mut Position,
+        escape: bool,
+        mark_branches: bool,
+        extra_attrs: Vec<AnyAttribute>,
+    ) where
+        Self: Sized,
+    {
+        match self {
+            Self::Server(s) => s.to_html_async_with_buf::<OUT_OF_ORDER>(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+            Self::Client(c) => c.to_html_async_with_buf::<OUT_OF_ORDER>(
+                buf,
+                position,
+                escape,
+                mark_branches,
+                extra_attrs,
+            ),
+        }
+    }
+
+    fn hydrate<const FROM_SERVER: bool>(
+        self,
+        cursor: &Cursor,
+        position: &PositionState,
+    ) -> Self::State {
+        match self {
+            Self::Client(c) => c.hydrate::<FROM_SERVER>(cursor, position),
+            Self::Server(_) => {
+                unreachable!("ServerRouteView is only rendered on the server")
+            }
+        }
+    }
+}
+
 /// Displays the child route nested in a parent route, allowing you to control exactly where
 /// that child route is displayed. Renders nothing if there is no nested child.
 #[component]
 pub fn Outlet() -> impl RenderHtml
 where
 {
+    if let Some(ServerChildRoute(child)) = use_context::<ServerChildRoute>() {
+        let outer_owner = Owner::current().unwrap();
+        return OutletView::Server(
+            child.map(|render_child| render_child(outer_owner.child())),
+        );
+    }
     let ChildRoute(child) = use_context()
         .expect("<Outlet/> used without RouteContext being provided.");
     let child = child.lock().or_poisoned().clone();
     let outer_owner = Owner::current().unwrap();
-    child.map(|child| {
+    OutletView::Client(child.map(|child| {
         move || {
             child.trigger.track();
             let mut view_fn = child.view_fn.lock().or_poisoned();
             view_fn(outer_owner.child())
         }
-    })
+    }))
 }

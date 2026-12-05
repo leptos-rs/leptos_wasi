@@ -363,12 +363,49 @@ patch onto the round 3 adapter took uncached SSR on the custom host from
 | `memchr::memmem` in `vendor/leptos_meta` (on top of SIMD128) | Counter +0.5% (8,257 → 8,297), about +3.7%, nav +0.9%; overlapping rounds, within noise |
 | Sailfish-style `StreamBuilder` capacity hint + `memchr` `escape_attr`/text escape in `vendor/tachys` (on top of `talc` + external `HydrationScripts`) | Counter −0.4% (12,377 → 12,325), about +1.7%; overlapping rounds, within noise |
 
+### Mailbox reply after `exec::drive` + lightweight SSR nested routing
+
+Two routed-SSR bottlenecks remained after mailbox v2:
+
+1. **`deliver` bypassed `out.send()` after `exec::drive` (`src/lib.rs`)**:
+   `leptos_meta::ServerMetaContextOutput::inject_meta_context` yields once on
+   `leptos::task::tick().await`, causing `deliver`'s initial `now_or_never()`
+   check to fall into `exec::drive`. Even though `exec::drive` finished
+   synchronously with `!out.started()`, `deliver` called `flush(true)` +
+   `end()` (falling back to 7 `wasi:http` host calls) instead of `out.send()`
+   through the mailbox. Using `out.send()` when `finished.is_some() &&
+   !out.started()` restored the mailbox reply path for `.meta()` pages
+   (+3.8% on about, +4.1% on islands-router nav, +1.4% on counter on 1 CPU).
+2. **Client-side `RouteContext`/`Suspend` plumbing on SSR
+   (`vendor/leptos_router`)**: `server_nested_route` still allocated a full
+   client `RouteContext` (`ArcTrigger`, two unused `ArcRwSignal`s, `Mutex`es,
+   dummy `Box<dyn FnMut>`, separate `preload_owner`, `Vec<RouteContext>`, and
+   boxed `Suspend<Pin<Box<dyn Future>>>`), and `RouterContext` allocated three
+   separate lazy `Arc`s on SSR. Replacing this with `ServerRouteView` /
+   `ServerChildRoute` (polling sync `view.choose()` in-place in one route
+   owner, falling back to `Suspend` only if pending), bundling SSR lazy fields
+   into `Arc<ServerRouterLazy>`, reusing static empty `ParamsMap`/`Arc<str>`,
+   and caching `MatchedRoute::branch_name` cut native `ssr_cost` for `routed /`
+   from **6,938 → 3,704 ns/request** (−46.6%).
+
+Combined 4-CPU A/B vs post-#64 `ultra`, median of 5 rounds (req/s):
+
+| Endpoint | 4 CPUs before | 4 CPUs after | Change |
+|---|---:|---:|---:|
+| Counter page | 49,365 | 55,833 | +13.1% |
+| About page | 85,900 | 100,124 | +16.6% |
+| Islands-router nav | 84,692 | 97,629 | +15.3% |
+| `POST /api/get_count` | 270,603 | 265,240 | −2.0% |
+| `POST /api/increment_count` | 220,940 | 225,040 | +1.9% |
+| `GET /api/hello` (JSON) | 322,842 | 314,059 | −2.7% |
+| Static `counter.js` | 262,958 | 265,760 | +1.1% |
+
 ## Open
 
-- On `wasmtime serve`, this adapter renders the comparison app's counter
-  page about 7% slower than the original leptos_wasi (5,237 against 5,600
-  req/s, one CPU), down from 13% before the
-  [one-scan `<head>`](#one-scan-of-head) change. The rest is not explained
-  yet.
-- Routed SSR still costs about 7.8 µs against 0.9 µs without a router,
-  mostly reactive owner setup and teardown.
+- Routed SSR now costs about 3.7 µs against 0.9 µs without a router (down from
+  7.8 µs); the remaining gap is `Router` URL parsing + `ArcRwSignal<Url>` and
+  `Owner` setup/teardown.
+- The earlier ~7% stock `wasmtime serve` counter-page gap vs original
+  `leptos_wasi` is resolved: `lean (wasmtime serve)` now beats original
+  `leptos_wasi` on all 7/7 endpoints (1.61× on counter, 1.97× on about at 4
+  CPUs).
