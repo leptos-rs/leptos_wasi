@@ -1,14 +1,19 @@
 //! The adapter's `lean:mailbox` export: a request goes in and a ready
 //! response comes out through guest memory, with no host calls.
 //!
-//! Layout (little-endian `u32`s): `version`, `state`, `method`,
+//! Layout v1 (little-endian `u32`s): `version`, `state`, `method`,
 //! `target_len`, `target_capacity`, `status`, `headers_ptr`, `headers_len`,
 //! `body_ptr`, `body_len`, then `target_capacity` bytes of target.
+//!
+//! Layout v2 appends `req_flags`, `req_headers_len`,
+//! `req_headers_capacity`, `req_body_len`, `req_body_capacity` at offsets
+//! 40..60, followed by `target`, `req_headers`, and `req_body` buffers.
 
 use crate::imports::{Host, addr};
 use wasmtime::{Instance, Memory, Result, Store};
 
-const VERSION: u32 = 1;
+const VERSION_V1: u32 = 1;
+const VERSION_V2: u32 = 2;
 const STATE: u32 = 4;
 const METHOD: u32 = 8;
 const TARGET_LEN: u32 = 12;
@@ -16,15 +21,37 @@ const TARGET_CAPACITY: u32 = 16;
 const STATUS: u32 = 20;
 const HEADERS: u32 = 24;
 const BODY: u32 = 32;
-const TARGET: u32 = 40;
+const TARGET_V1: u32 = 40;
+const REQ_FLAGS: u32 = 40;
+const REQ_HEADERS_LEN: u32 = 44;
+const REQ_HEADERS_CAPACITY: u32 = 48;
+const REQ_BODY_LEN: u32 = 52;
+const REQ_BODY_CAPACITY: u32 = 56;
+const TARGET_V2: u32 = 60;
 const REQUEST: u32 = 1;
 const REPLY: u32 = 2;
+const FLAG_HEADERS: u32 = 1;
+const FLAG_BODY: u32 = 2;
+
+/// Which parts of a request fit into the mailbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) direct: bool,
+    pub(crate) headers: bool,
+    pub(crate) body: bool,
+}
 
 /// Where a guest's mailbox lives, if it has one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mailbox {
     at: u32,
-    capacity: u32,
+    version: u32,
+    target_offset: u32,
+    target_capacity: u32,
+    req_headers_offset: u32,
+    req_headers_capacity: u32,
+    req_body_offset: u32,
+    req_body_capacity: u32,
 }
 
 impl Mailbox {
@@ -41,36 +68,124 @@ impl Mailbox {
         };
         let at = export.call_async(&mut *store, ()).await?;
         let data = memory.data(&*store);
-        if read(data, at, 0) != Some(VERSION) {
-            return Ok(None);
-        }
-        Ok(read(data, at, TARGET_CAPACITY)
-            .map(|capacity| Self { at, capacity }))
+        Ok(Self::from_memory(data, at))
     }
 
-    /// Writes the request. `false` means it does not fit and the guest
-    /// must read it through `wasi:http`.
+    fn from_memory(data: &[u8], at: u32) -> Option<Self> {
+        let version = read(data, at, 0)?;
+        let target_capacity = read(data, at, TARGET_CAPACITY)?;
+        match version {
+            VERSION_V1 => Some(Self {
+                at,
+                version,
+                target_offset: TARGET_V1,
+                target_capacity,
+                req_headers_offset: 0,
+                req_headers_capacity: 0,
+                req_body_offset: 0,
+                req_body_capacity: 0,
+            }),
+            VERSION_V2 => {
+                let req_headers_capacity =
+                    read(data, at, REQ_HEADERS_CAPACITY)?;
+                let req_body_capacity = read(data, at, REQ_BODY_CAPACITY)?;
+                let req_headers_offset =
+                    TARGET_V2.checked_add(target_capacity)?;
+                let req_body_offset =
+                    req_headers_offset.checked_add(req_headers_capacity)?;
+                Some(Self {
+                    at,
+                    version,
+                    target_offset: TARGET_V2,
+                    target_capacity,
+                    req_headers_offset,
+                    req_headers_capacity,
+                    req_body_offset,
+                    req_body_capacity,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Writes the request. `Placed::direct == false` means the target or
+    /// method did not fit and the guest must read via `wasi:http`.
+    /// On v2, `headers` and `body` fit independently; either may fall back
+    /// to `wasi:http` while the rest uses the mailbox.
     pub(crate) fn put_request(
         self,
         data: &mut [u8],
         method: &[u8],
         target: &[u8],
-    ) -> bool {
+        headers: &[u8],
+        body: &[u8],
+    ) -> Placed {
         let (Some(code), Ok(len)) =
             (method_code(method), u32::try_from(target.len()))
         else {
-            return false;
+            return Placed::default();
         };
-        if len > self.capacity {
-            return false;
+        if len > self.target_capacity {
+            return Placed::default();
         }
-        let Some(bytes) = range(data, self.at + TARGET, len) else {
-            return false;
+        let Some(target_at) = self.at.checked_add(self.target_offset) else {
+            return Placed::default();
+        };
+        let Some(bytes) = range(data, target_at, len) else {
+            return Placed::default();
         };
         bytes.copy_from_slice(target);
-        write(data, self.at, METHOD, code)
+
+        let mut placed = Placed {
+            direct: true,
+            headers: false,
+            body: false,
+        };
+        if self.version >= VERSION_V2 {
+            let mut flags = 0_u32;
+            if let Ok(hlen) = u32::try_from(headers.len())
+                && hlen <= self.req_headers_capacity
+                && let Some(at) = self.at.checked_add(self.req_headers_offset)
+                && let Some(dst) = range(data, at, hlen)
+            {
+                dst.copy_from_slice(headers);
+                if write(data, self.at, REQ_HEADERS_LEN, hlen) {
+                    flags |= FLAG_HEADERS;
+                    placed.headers = true;
+                }
+            }
+            if !placed.headers {
+                let _ = write(data, self.at, REQ_HEADERS_LEN, 0);
+            }
+
+            if let Ok(blen) = u32::try_from(body.len())
+                && blen <= self.req_body_capacity
+                && let Some(at) = self.at.checked_add(self.req_body_offset)
+                && let Some(dst) = range(data, at, blen)
+            {
+                dst.copy_from_slice(body);
+                if write(data, self.at, REQ_BODY_LEN, blen) {
+                    flags |= FLAG_BODY;
+                    placed.body = true;
+                }
+            }
+            if !placed.body {
+                let _ = write(data, self.at, REQ_BODY_LEN, 0);
+            }
+
+            if !write(data, self.at, REQ_FLAGS, flags) {
+                return Placed::default();
+            }
+        }
+
+        if write(data, self.at, METHOD, code)
             && write(data, self.at, TARGET_LEN, len)
             && write(data, self.at, STATE, REQUEST)
+        {
+            placed
+        } else {
+            Placed::default()
+        }
     }
 
     /// Takes a reply the guest left, if any, into the host's response
@@ -227,22 +342,123 @@ mod tests {
     }
 
     #[test]
-    fn a_request_round_trips_and_overlong_targets_do_not_fit() {
+    fn v1_request_round_trips_and_overlong_targets_do_not_fit() {
         let mut data = vec![0; 200];
-        let mailbox = Mailbox {
-            at: 8,
-            capacity: 16,
-        };
-        assert!(mailbox.put_request(&mut data, b"POST", b"/a?b=1"));
+        assert!(write(&mut data, 8, 0, VERSION_V1));
+        assert!(write(&mut data, 8, TARGET_CAPACITY, 16));
+        let mailbox = Mailbox::from_memory(&data, 8).unwrap();
+        let placed = mailbox.put_request(
+            &mut data,
+            b"POST",
+            b"/a?b=1",
+            b"x: 1\r\n",
+            b"hi",
+        );
+        assert_eq!(
+            placed,
+            Placed {
+                direct: true,
+                headers: false,
+                body: false,
+            }
+        );
         assert_eq!(read(&data, 8, STATE), Some(REQUEST));
         assert_eq!(read(&data, 8, METHOD), Some(2));
-        assert_eq!(get(&data, 8 + TARGET, 6), Some(&b"/a?b=1"[..]));
-        assert!(!mailbox.put_request(&mut data, b"GET", &[b'a'; 17]));
-        assert!(!mailbox.put_request(&mut data, b"BREW", b"/"));
+        assert_eq!(get(&data, 8 + TARGET_V1, 6), Some(&b"/a?b=1"[..]));
+        assert!(
+            !mailbox
+                .put_request(&mut data, b"GET", &[b'a'; 17], b"", b"")
+                .direct
+        );
+        assert!(
+            !mailbox
+                .put_request(&mut data, b"BREW", b"/", b"", b"")
+                .direct
+        );
         let edge = Mailbox {
             at: 190,
-            capacity: 16,
+            version: VERSION_V1,
+            target_offset: TARGET_V1,
+            target_capacity: 16,
+            req_headers_offset: 0,
+            req_headers_capacity: 0,
+            req_body_offset: 0,
+            req_body_capacity: 0,
         };
-        assert!(!edge.put_request(&mut data, b"GET", b"/"));
+        assert!(!edge.put_request(&mut data, b"GET", b"/", b"", b"").direct);
+    }
+
+    #[test]
+    fn v2_inlines_headers_and_body_with_independent_overflow() {
+        let mut data = vec![0; 256];
+        let at = 8;
+        assert!(write(&mut data, at, 0, VERSION_V2));
+        assert!(write(&mut data, at, TARGET_CAPACITY, 16));
+        assert!(write(&mut data, at, REQ_HEADERS_CAPACITY, 24));
+        assert!(write(&mut data, at, REQ_BODY_CAPACITY, 12));
+        let mailbox = Mailbox::from_memory(&data, at).unwrap();
+
+        // Everything fits.
+        let placed = mailbox.put_request(
+            &mut data,
+            b"POST",
+            b"/api/inc",
+            b"content-length: 4\r\n",
+            b"n=42",
+        );
+        assert_eq!(
+            placed,
+            Placed {
+                direct: true,
+                headers: true,
+                body: true,
+            }
+        );
+        assert_eq!(read(&data, at, STATE), Some(REQUEST));
+        assert_eq!(read(&data, at, REQ_FLAGS), Some(FLAG_HEADERS | FLAG_BODY));
+        assert_eq!(get(&data, at + TARGET_V2, 8), Some(&b"/api/inc"[..]));
+        assert_eq!(
+            get(&data, at + TARGET_V2 + 16, 19),
+            Some(&b"content-length: 4\r\n"[..])
+        );
+        assert_eq!(get(&data, at + TARGET_V2 + 16 + 24, 4), Some(&b"n=42"[..]));
+
+        // Oversized body falls back while headers still inline.
+        let placed = mailbox.put_request(
+            &mut data,
+            b"POST",
+            b"/upload",
+            b"x: 1\r\n",
+            &[b'z'; 13],
+        );
+        assert_eq!(
+            placed,
+            Placed {
+                direct: true,
+                headers: true,
+                body: false,
+            }
+        );
+        assert_eq!(read(&data, at, REQ_FLAGS), Some(FLAG_HEADERS));
+        assert_eq!(read(&data, at, REQ_BODY_LEN), Some(0));
+
+        // Oversized headers fall back while body still inlines.
+        let placed = mailbox.put_request(
+            &mut data,
+            b"POST",
+            b"/big-hdr",
+            &[b'h'; 25],
+            b"ok",
+        );
+        assert_eq!(
+            placed,
+            Placed {
+                direct: true,
+                headers: false,
+                body: true,
+            }
+        );
+        assert_eq!(read(&data, at, REQ_FLAGS), Some(FLAG_BODY));
+        assert_eq!(read(&data, at, REQ_HEADERS_LEN), Some(0));
     }
 }

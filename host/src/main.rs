@@ -279,12 +279,6 @@ impl Pool {
         let host = guest.store.data_mut();
         host.method.clear();
         host.method.extend_from_slice(request.method);
-        host.target.clear();
-        host.target.extend_from_slice(request.target);
-        host.headers.clear();
-        host.headers.extend_from_slice(request.headers);
-        host.body.clear();
-        host.body.extend_from_slice(request.body);
         host.body_read = false;
         host.responded = false;
         host.status = 500;
@@ -298,17 +292,39 @@ impl Pool {
         {
             host.calls = 0;
         }
-        let direct = guest.mailbox.is_some_and(|mailbox| {
-            let Some(memory) = guest.store.data().memory else {
-                return false;
-            };
-            mailbox.put_request(
-                memory.data_mut(&mut guest.store),
-                request.method,
-                request.target,
-            )
-        });
-        if !direct && let Err(error) = preload_target(&mut guest.store).await {
+        let placed = guest
+            .mailbox
+            .map(|mailbox| {
+                let Some(memory) = guest.store.data().memory else {
+                    return mailbox::Placed::default();
+                };
+                mailbox.put_request(
+                    memory.data_mut(&mut guest.store),
+                    request.method,
+                    request.target,
+                    request.headers,
+                    request.body,
+                )
+            })
+            .unwrap_or_default();
+        if !placed.direct || !placed.headers || !placed.body {
+            let host = guest.store.data_mut();
+            if !placed.direct {
+                host.target.clear();
+                host.target.extend_from_slice(request.target);
+            }
+            if !placed.headers {
+                host.headers.clear();
+                host.headers.extend_from_slice(request.headers);
+            }
+            if !placed.body {
+                host.body.clear();
+                host.body.extend_from_slice(request.body);
+            }
+        }
+        if !placed.direct
+            && let Err(error) = preload_target(&mut guest.store).await
+        {
             eprintln!("guest trapped: {error:?}");
             let writer = guest.store.data_mut().writer.take()?;
             return simple(writer, out, 500, "guest trapped").await;

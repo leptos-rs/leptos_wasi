@@ -564,10 +564,14 @@ impl App {
 
     /// Handles one request.
     pub fn handle(&self, request: IncomingRequest, out: ResponseOutparam) {
-        if let Some((method, target)) = direct::take_request() {
-            request::begin(Held::Wasi(request));
+        if let Some(direct) = direct::take_request() {
+            request::begin_direct(
+                Held::Wasi(request),
+                direct.headers,
+                direct.body,
+            );
             let mut out = direct::Direct::new(Sink::new(out));
-            self.serve(target, method, &mut out);
+            self.serve(direct.target, direct.method, &mut out);
             exec::reset();
             out.finish();
             // The custom host releases the request; a drop would be a call.
@@ -629,8 +633,10 @@ impl App {
                 }
             };
             let mut req = Request::new(body);
-            if !get || self.headers == RequestHeaders::Always || self.parts {
-                *req.headers_mut() = request_headers();
+            let load_headers =
+                !get || self.headers == RequestHeaders::Always || self.parts;
+            if load_headers {
+                *req.headers_mut() = request::headers_for_request();
             }
             *req.uri_mut() = target.parse().ok()?;
             let parts = self.parts.then(|| parts(target, &method)).flatten();
@@ -666,7 +672,9 @@ impl App {
                     reply.headers.remove(header::LOCATION);
                 }
             }
-            if request::headers_loaded() {
+            if request::headers_loaded()
+                || (load_headers && request::inline_may_accept_html())
+            {
                 with_headers(|headers| {
                     forms::apply(
                         &mut reply.status,

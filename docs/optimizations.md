@@ -290,6 +290,40 @@ The counter page is bound by rendering, so removing 11 calls doesn't show
 there. These runs use their own same-run base, so they are not comparable
 with the five-server table.
 
+### Mailbox v2: inline request headers and body
+
+Mailbox v1 carried only the request method and target, so `POST` server
+functions still fell back to `wasi:http` (`incoming-request.headers`,
+`fields.entries`, `incoming-request.consume`, `input-stream.blocking-read`,
+plus `1 + 2*H` nested `cabi_realloc` re-entries for headers and 1 for a
+non-empty body): 8–9 host calls per `POST`.
+
+Mailbox v2 extends the `lean:mailbox` ABI with independent 4 KiB request
+headers and 8 KiB request body buffers and presence flags. Either section
+falls back independently to `wasi:http` if it exceeds capacity, and the host
+still supports v1 guests. `POST /api/get_count` and
+`POST /api/increment_count` drop from 8–9 host calls to **0**, and
+`islands-router` header probes on SSR pages scan the raw inline headers
+without allocating a `HeaderMap` or calling `wasi:http`.
+
+Comparison app on the custom host, median of 5 rounds, req/s
+([1-CPU CSV](../benchmarks/compare/results/abi-mailbox-v2-custom-host-1cpu.csv),
+[4-CPU CSV](../benchmarks/compare/results/abi-mailbox-v2-custom-host-4cpu.csv)):
+
+| Endpoint | 1 CPU before | 1 CPU v2 | Change | 4 CPUs before | 4 CPUs v2 | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| Counter page | 13,008 | 13,267 | +2.0% | 40,600 | 41,629 | +2.5% |
+| About page | 21,876 | 22,362 | +2.2% | 66,735 | 69,312 | +3.9% |
+| Islands-router nav | 22,280 | 22,319 | +0.2% | 69,660 | 68,998 | −1.0% |
+| `POST /api/get_count` | 43,648 | 64,353 | +47.4% | 141,884 | 208,905 | +47.2% |
+| `POST /api/increment_count` | 39,441 | 53,658 | +36.1% | 119,461 | 180,984 | +51.5% |
+| `GET /api/hello` (JSON) | 83,975 | 79,751 | −5.0% | 262,029 | 253,243 | −3.4% |
+| Static `counter.js` (host `--assets`) | 69,687 | 76,941 | +10.4% | 220,932 | 205,765 | −6.9% |
+
+The v2 host running a v1 guest passes `browser_test.py` and stays within
+noise on 1 CPU (`hello` −0.5%, `about` −0.9%, `islands-router nav` +3.1%,
+`get_count` −2.7%, `increment_count` +7.4%, `static counter.js` −1.0%).
+
 ### Request target preloaded
 
 Without the mailbox, the target is copied into guest memory before `handle` instead of through a

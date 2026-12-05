@@ -14,17 +14,36 @@ use http::{HeaderMap, Method, StatusCode};
 use std::cell::{Cell, RefCell, UnsafeCell};
 
 /// Layout version, checked by the host.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Bytes of target the mailbox holds; longer targets use `wasi:http`.
 const TARGET_CAPACITY: usize = 4096;
+/// Bytes of raw request headers the mailbox holds; larger headers fall back
+/// to `wasi:http`.
+const HEADERS_CAPACITY: usize = 4096;
+/// Bytes of request body the mailbox holds; larger bodies fall back to
+/// `wasi:http`.
+const BODY_CAPACITY: usize = 8192;
 /// `state`: the host wrote a request.
 const REQUEST: u32 = 1;
 /// `state`: the guest wrote a reply.
 const REPLY: u32 = 2;
+/// `req_flags`: `req_headers` holds the request's raw header block.
+const FLAG_HEADERS: u32 = 1;
+/// `req_flags`: `req_body` holds the request's complete body.
+const FLAG_BODY: u32 = 2;
+
+/// Request fields passed through the mailbox without `wasi:http` calls.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DirectRequest {
+    pub(crate) method: Method,
+    pub(crate) target: &'static str,
+    pub(crate) headers: Option<&'static [u8]>,
+    pub(crate) body: Option<&'static [u8]>,
+}
 
 /// Shared with the host; every field is a little-endian `u32` at a fixed
-/// offset, followed by the target bytes at offset 40. The host writes it
-/// only between calls into the guest, so `Cell` is enough.
+/// offset, followed by the inline request buffers at offset 60. The host
+/// writes it only between calls into the guest, so `Cell` is enough.
 #[repr(C)]
 struct Mailbox {
     version: Cell<u32>,
@@ -37,7 +56,14 @@ struct Mailbox {
     headers_len: Cell<u32>,
     body_ptr: Cell<u32>,
     body_len: Cell<u32>,
+    req_flags: Cell<u32>,
+    req_headers_len: Cell<u32>,
+    req_headers_capacity: Cell<u32>,
+    req_body_len: Cell<u32>,
+    req_body_capacity: Cell<u32>,
     target: UnsafeCell<[u8; TARGET_CAPACITY]>,
+    req_headers: UnsafeCell<[u8; HEADERS_CAPACITY]>,
+    req_body: UnsafeCell<[u8; BODY_CAPACITY]>,
 }
 
 struct Shared(Mailbox);
@@ -49,7 +75,7 @@ unsafe impl Sync for Shared {}
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,
-    reason = "a 4096 constant; `TryFrom` is not const"
+    reason = "small power-of-two constants; `TryFrom` is not const"
 )]
 static MAILBOX: Shared = Shared(Mailbox {
     version: Cell::new(VERSION),
@@ -62,7 +88,14 @@ static MAILBOX: Shared = Shared(Mailbox {
     headers_len: Cell::new(0),
     body_ptr: Cell::new(0),
     body_len: Cell::new(0),
+    req_flags: Cell::new(0),
+    req_headers_len: Cell::new(0),
+    req_headers_capacity: Cell::new(HEADERS_CAPACITY as u32),
+    req_body_len: Cell::new(0),
+    req_body_capacity: Cell::new(BODY_CAPACITY as u32),
     target: UnsafeCell::new([0; TARGET_CAPACITY]),
+    req_headers: UnsafeCell::new([0; HEADERS_CAPACITY]),
+    req_body: UnsafeCell::new([0; BODY_CAPACITY]),
 });
 
 thread_local! {
@@ -92,7 +125,7 @@ fn len(bytes: &[u8]) -> u32 {
 }
 
 /// The request the host left in the mailbox, if any. Clears `state`.
-pub(crate) fn take_request() -> Option<(Method, &'static str)> {
+pub(crate) fn take_request() -> Option<DirectRequest> {
     let mailbox = &MAILBOX.0;
     if mailbox.state.get() != REQUEST {
         return None;
@@ -121,7 +154,37 @@ pub(crate) fn take_request() -> Option<(Method, &'static str)> {
         8 => Method::PATCH,
         _ => return None,
     };
-    Some((method, target))
+    let flags = mailbox.req_flags.get();
+    let headers = if flags & FLAG_HEADERS != 0 {
+        let len = usize::try_from(mailbox.req_headers_len.get())
+            .ok()
+            .filter(|len| *len <= HEADERS_CAPACITY)?;
+        // SAFETY: the host wrote the headers before this call and does not
+        // write them again until the next request, after this one is done.
+        let bytes: &'static [u8; HEADERS_CAPACITY] =
+            unsafe { &*mailbox.req_headers.get() };
+        Some(&bytes[..len])
+    } else {
+        None
+    };
+    let body = if flags & FLAG_BODY != 0 {
+        let len = usize::try_from(mailbox.req_body_len.get())
+            .ok()
+            .filter(|len| *len <= BODY_CAPACITY)?;
+        // SAFETY: the host wrote the body before this call and does not
+        // write it again until the next request, after this one is done.
+        let bytes: &'static [u8; BODY_CAPACITY] =
+            unsafe { &*mailbox.req_body.get() };
+        Some(&bytes[..len])
+    } else {
+        None
+    };
+    Some(DirectRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
 }
 
 fn put_reply(status: StatusCode, headers: &HeaderMap, body: Bytes) {
@@ -192,12 +255,38 @@ mod tests {
     use super::*;
     use http::HeaderValue;
 
-    fn request(method: u32, target: &[u8], len: u32) {
+    fn request(
+        method: u32,
+        target: &[u8],
+        len: u32,
+        headers: Option<&[u8]>,
+        body: Option<&[u8]>,
+    ) {
         let mailbox = &MAILBOX.0;
         // SAFETY: this test is the only code touching the mailbox.
         let bytes = unsafe { &mut *mailbox.target.get() };
         bytes[..target.len()].copy_from_slice(target);
         mailbox.target_len.set(len);
+        let mut flags = 0;
+        if let Some(h) = headers {
+            // SAFETY: this test is the only code touching the mailbox.
+            let dst = unsafe { &mut *mailbox.req_headers.get() };
+            dst[..h.len()].copy_from_slice(h);
+            mailbox.req_headers_len.set(super::len(h));
+            flags |= FLAG_HEADERS;
+        } else {
+            mailbox.req_headers_len.set(0);
+        }
+        if let Some(b) = body {
+            // SAFETY: this test is the only code touching the mailbox.
+            let dst = unsafe { &mut *mailbox.req_body.get() };
+            dst[..b.len()].copy_from_slice(b);
+            mailbox.req_body_len.set(super::len(b));
+            flags |= FLAG_BODY;
+        } else {
+            mailbox.req_body_len.set(0);
+        }
+        mailbox.req_flags.set(flags);
         mailbox.method.set(method);
         mailbox.state.set(REQUEST);
     }
@@ -205,9 +294,35 @@ mod tests {
     #[test]
     fn mailbox_round_trip() {
         let mailbox = &MAILBOX.0;
-        request(2, b"/a?b=1", 6);
-        assert_eq!(take_request(), Some((Method::POST, "/a?b=1")));
+        request(
+            2,
+            b"/a?b=1",
+            6,
+            Some(b"content-type: text/plain\r\n"),
+            Some(b"payload"),
+        );
+        assert_eq!(
+            take_request(),
+            Some(DirectRequest {
+                method: Method::POST,
+                target: "/a?b=1",
+                headers: Some(b"content-type: text/plain\r\n"),
+                body: Some(b"payload"),
+            })
+        );
         assert_eq!(take_request(), None, "state is cleared after one read");
+
+        // Independent header/body presence flags.
+        request(2, b"/only-headers", 13, Some(b"x: 1\r\n"), None);
+        assert_eq!(
+            take_request(),
+            Some(DirectRequest {
+                method: Method::POST,
+                target: "/only-headers",
+                headers: Some(b"x: 1\r\n"),
+                body: None,
+            })
+        );
 
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("text/plain"));
@@ -225,9 +340,9 @@ mod tests {
         });
 
         // Unknown methods and oversized targets fall back to `wasi:http`.
-        request(99, b"/", 1);
+        request(99, b"/", 1, None, None);
         assert_eq!(take_request(), None);
-        request(0, b"/", 5000);
+        request(0, b"/", 5000, None, None);
         assert_eq!(take_request(), None);
         assert_eq!(mailbox.state.get(), 0);
         LAST.with_borrow(|(_, body)| assert!(body.is_empty(), "released"));

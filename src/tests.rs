@@ -295,6 +295,27 @@ fn call(
     out
 }
 
+fn call_inline(
+    app: &App,
+    method: Method,
+    target: &str,
+    request: &Rc<Fake>,
+    headers: Option<&'static [u8]>,
+    body: Option<&'static [u8]>,
+) -> Recorded {
+    let mut out = Recorded::default();
+    request::begin_direct(
+        Held::Fake(Rc::<Fake>::clone(request)),
+        headers,
+        body,
+    );
+    app.serve(target, method, &mut out);
+    exec::reset();
+    drop(request::end());
+    assert!(out.ended, "response was not finished");
+    out
+}
+
 fn get(app: &App, target: &str) -> Recorded {
     call(app, Method::GET, target, &Fake::new(""))
 }
@@ -451,6 +472,41 @@ fn form_post_success_goes_back_to_the_form() {
     let out = call(&app(), Method::POST, "/echo", &Fake::form("word=hi"));
     assert_eq!(out.status(), StatusCode::FOUND);
     assert_eq!(out.header(header::LOCATION), ["/form?x=1"]);
+}
+
+#[test]
+fn inline_html_navigation_headers_do_not_redirect_default_get_server_fn() {
+    let request = Fake::new("");
+    let nav_headers =
+        b"Accept: text/html,application/xhtml+xml\r\nReferer: http://localhost/about\r\n";
+    let out = call_inline(
+        &app(),
+        Method::GET,
+        "/hello",
+        &request,
+        Some(nav_headers),
+        Some(b""),
+    );
+    assert_eq!(out.status(), StatusCode::OK);
+    assert_eq!(out.text(), "\"hi\"");
+    assert_eq!(out.header(header::LOCATION), Vec::<String>::new());
+    assert_eq!(request.header_reads.get(), 0);
+    assert_eq!(request.body_reads.get(), 0);
+
+    // Inline form POSTs still redirect back to the referring page.
+    let form_headers = b"Content-Type: application/x-www-form-urlencoded\r\nAccept: text/html\r\nReferer: http://localhost/form?x=1\r\n";
+    let out = call_inline(
+        &app(),
+        Method::POST,
+        "/echo",
+        &request,
+        Some(form_headers),
+        Some(b"word=hi"),
+    );
+    assert_eq!(out.status(), StatusCode::FOUND);
+    assert_eq!(out.header(header::LOCATION), ["/form?x=1"]);
+    assert_eq!(request.header_reads.get(), 0);
+    assert_eq!(request.body_reads.get(), 0);
 }
 
 #[test]
