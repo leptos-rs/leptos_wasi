@@ -223,6 +223,75 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// Single-pass header parse, `Content-Length` check, `Accept: text/html`
+/// probe, and body read for non-GET server functions.
+pub(crate) fn read_post_headers_and_body(
+    policy: BodyPolicy,
+) -> Result<(HeaderMap, Bytes, bool), Refused> {
+    let inline_raw = CURRENT.with_borrow(|current| match current {
+        Some(Current {
+            headers: None,
+            inline_headers: Some(raw),
+            ..
+        }) => Some(*raw),
+        _ => None,
+    });
+    let Some(raw) = inline_raw else {
+        let body = read_body(policy)?;
+        let headers = headers_for_request();
+        let may_accept_html = inline_may_accept_html();
+        return Ok((headers, body, may_accept_html));
+    };
+
+    let mut map = HeaderMap::with_capacity(8);
+    let mut declared = None;
+    let mut may_accept_html = false;
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        let name = &line[..colon];
+        let value = &line[colon + 1..];
+        let start = value
+            .iter()
+            .position(|byte| *byte != b' ')
+            .unwrap_or(value.len());
+        let value_bytes = &value[start..];
+        let header_name = if let Some(std_name) = fast_header_name(name) {
+            if std_name == header::CONTENT_LENGTH {
+                parse_content_length_value(value_bytes, &mut declared)?;
+            } else if std_name == header::ACCEPT
+                && (contains_ascii_ignore_case(value_bytes, b"text/html")
+                    || contains_ascii_ignore_case(
+                        value_bytes,
+                        b"application/xhtml+xml",
+                    ))
+            {
+                may_accept_html = true;
+            }
+            std_name
+        } else {
+            let Ok(parsed) = header::HeaderName::from_bytes(name) else {
+                continue;
+            };
+            parsed
+        };
+        let Ok(header_value) = HeaderValue::from_bytes(value_bytes) else {
+            continue;
+        };
+        map.append(header_name, header_value);
+    }
+
+    if declared.is_some_and(|len| {
+        usize::try_from(len).map_or(true, |len| len > policy.max_bytes)
+    }) {
+        return Err(Refused::TooLarge);
+    }
+    let body = read_body_unchecked(policy)?;
+    Ok((map, body, may_accept_html))
+}
+
 /// Checks `Content-Length` against the policy, then reads the body.
 pub(crate) fn read_body(policy: BodyPolicy) -> Result<Bytes, Refused> {
     let inline_raw = CURRENT.with_borrow(|current| match current {
@@ -242,6 +311,10 @@ pub(crate) fn read_body(policy: BodyPolicy) -> Result<Bytes, Refused> {
     }) {
         return Err(Refused::TooLarge);
     }
+    read_body_unchecked(policy)
+}
+
+fn read_body_unchecked(policy: BodyPolicy) -> Result<Bytes, Refused> {
     CURRENT.with_borrow(|current| match current {
         Some(Current {
             inline_body: Some(body),
@@ -298,6 +371,24 @@ fn raw_content_length(raw: &[u8]) -> Result<Option<u64>, Refused> {
     Ok(declared)
 }
 
+fn fast_header_name(name: &[u8]) -> Option<header::HeaderName> {
+    match name.len() {
+        4 if name.eq_ignore_ascii_case(b"host") => Some(header::HOST),
+        6 if name.eq_ignore_ascii_case(b"accept") => Some(header::ACCEPT),
+        7 if name.eq_ignore_ascii_case(b"referer") => Some(header::REFERER),
+        10 if name.eq_ignore_ascii_case(b"user-agent") => {
+            Some(header::USER_AGENT)
+        }
+        12 if name.eq_ignore_ascii_case(b"content-type") => {
+            Some(header::CONTENT_TYPE)
+        }
+        14 if name.eq_ignore_ascii_case(b"content-length") => {
+            Some(header::CONTENT_LENGTH)
+        }
+        _ => None,
+    }
+}
+
 fn parse_raw_headers(raw: &[u8]) -> HeaderMap {
     let mut map = HeaderMap::with_capacity(8);
     for line in raw.split(|byte| *byte == b'\n') {
@@ -311,10 +402,11 @@ fn parse_raw_headers(raw: &[u8]) -> HeaderMap {
             .iter()
             .position(|byte| *byte != b' ')
             .unwrap_or(value.len());
-        if let (Ok(name), Ok(value)) = (
-            header::HeaderName::from_bytes(name),
-            HeaderValue::from_bytes(&value[start..]),
-        ) {
+        let header_name = fast_header_name(name)
+            .or_else(|| header::HeaderName::from_bytes(name).ok());
+        if let (Some(name), Ok(value)) =
+            (header_name, HeaderValue::from_bytes(&value[start..]))
+        {
             map.append(name, value);
         }
     }

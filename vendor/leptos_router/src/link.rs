@@ -173,13 +173,14 @@ where
             };
             let is_active = {
                 let path = normalize_path(&resolved);
-                let current = router.current_url.read_untracked();
-                let loc = current.path();
-                if exact {
-                    loc == path
-                } else {
-                    is_active_for(&path, loc, strict_trailing_slash)
-                }
+                router.with_url(|current| {
+                    let loc = current.path();
+                    if exact {
+                        loc == path
+                    } else {
+                        is_active_for(&path, loc, strict_trailing_slash)
+                    }
+                })
             };
             let aria_current = if is_active { Some("page") } else { None };
             leptos::either::Either::Left(view! {
@@ -196,7 +197,7 @@ where
             let href = use_resolved_path(move || href.to_href()());
             let is_active = {
                 let href = href.clone();
-                let current_url = router.current_url;
+                let current_url = router.current_url();
                 move || {
                     let path = normalize_path(&href.read());
                     current_url.with(|loc| {

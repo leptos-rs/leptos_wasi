@@ -624,19 +624,32 @@ impl App {
             method.clone()
         };
         if let Some(handler) = self.server_fns.get(&(path, route)).copied() {
-            let body = if get {
-                AxumBody::empty()
-            } else {
-                match request::read_body(self.body) {
-                    Ok(bytes) => AxumBody::from(bytes),
-                    Err(refused) => return Some((refusal(refused), None)),
-                }
-            };
-            let mut req = Request::new(body);
             let load_headers =
                 !get || self.headers == RequestHeaders::Always || self.parts;
-            if load_headers {
-                *req.headers_mut() = request::headers_for_request();
+            let (body, req_headers, inline_html) = if !get && load_headers {
+                match request::read_post_headers_and_body(self.body) {
+                    Ok((headers, bytes, may_html)) => {
+                        (AxumBody::from(bytes), Some(headers), may_html)
+                    }
+                    Err(refused) => return Some((refusal(refused), None)),
+                }
+            } else {
+                let body = if get {
+                    AxumBody::empty()
+                } else {
+                    match request::read_body(self.body) {
+                        Ok(bytes) => AxumBody::from(bytes),
+                        Err(refused) => return Some((refusal(refused), None)),
+                    }
+                };
+                let headers = load_headers.then(request::headers_for_request);
+                let may_html =
+                    load_headers && request::inline_may_accept_html();
+                (body, headers, may_html)
+            };
+            let mut req = Request::new(body);
+            if let Some(headers) = req_headers {
+                *req.headers_mut() = headers;
             }
             *req.uri_mut() = target.parse().ok()?;
             let parts = self.parts.then(|| parts(target, &method)).flatten();
@@ -672,9 +685,7 @@ impl App {
                     reply.headers.remove(header::LOCATION);
                 }
             }
-            if request::headers_loaded()
-                || (load_headers && request::inline_may_accept_html())
-            {
+            if request::headers_loaded() || inline_html {
                 with_headers(|headers| {
                     forms::apply(
                         &mut reply.status,
@@ -690,22 +701,45 @@ impl App {
                     &HeaderMap::new(),
                 );
             }
-            let mut chunks = body.into_data_stream();
-            // A body that is one ready chunk needs no stream at all.
-            let mut ready_chunks = Vec::new();
+            // A body that is one ready chunk needs no stream or Vec at all.
+            let mut body = body;
+            let mut first: Option<Bytes> = None;
+            let mut ready_chunks: Vec<Bytes> = Vec::new();
             let ended = scope.owner.with(|| {
+                let mut cx =
+                    std::task::Context::from_waker(std::task::Waker::noop());
                 loop {
-                    match chunks.next().now_or_never() {
-                        Some(Some(chunk)) => ready_chunks.extend(chunk.ok()),
-                        Some(None) => break true,
-                        None => break false,
+                    match axum::body::HttpBody::poll_frame(
+                        Pin::new(&mut body),
+                        &mut cx,
+                    ) {
+                        std::task::Poll::Ready(Some(Ok(frame))) => {
+                            if let Ok(data) = frame.into_data() {
+                                if !ready_chunks.is_empty() {
+                                    ready_chunks.push(data);
+                                } else if let Some(prev) = first.take() {
+                                    ready_chunks.push(prev);
+                                    ready_chunks.push(data);
+                                } else {
+                                    first = Some(data);
+                                }
+                            }
+                        }
+                        std::task::Poll::Ready(Some(Err(_))) => {}
+                        std::task::Poll::Ready(None) => break true,
+                        std::task::Poll::Pending => break false,
                     }
                 }
             });
-            let body = if ended && ready_chunks.len() <= 1 {
-                Body::Full(ready_chunks.pop().unwrap_or_default())
+            let body = if ended && ready_chunks.is_empty() {
+                Body::Full(first.unwrap_or_default())
             } else {
-                let rest = chunks.filter_map(|chunk| ready(chunk.ok()));
+                if let Some(prev) = first {
+                    ready_chunks.push(prev);
+                }
+                let rest = body
+                    .into_data_stream()
+                    .filter_map(|chunk| ready(chunk.ok()));
                 Body::Stream(Box::pin(
                     futures::stream::iter(ready_chunks).chain(rest),
                 ))

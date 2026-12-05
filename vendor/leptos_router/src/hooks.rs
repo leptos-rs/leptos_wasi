@@ -183,16 +183,12 @@ pub fn use_location() -> Location {
     }
     #[cfg(feature = "ssr")]
     {
-        let RouterContext {
-            current_url,
-            server,
-            owner,
-            ..
-        } = use_context()
+        let RouterContext { server, owner, .. } = use_context()
             .expect("Tried to access Location outside a <Router>.");
         server
             .location
             .get_or_init(|| {
+                let current_url = server.current_url();
                 let state = server.state.get_or_init(|| {
                     reactive_graph::signal::ArcRwSignal::new(
                         crate::location::State::new(None),
@@ -215,10 +211,11 @@ pub(crate) type RawParamsMap = ArcMemo<ParamsMap>;
 /// What a server-rendered nested route provides instead of [`RawParamsMap`]
 /// and [`Matched`]. A route cannot change during one server render, so the
 /// values are plain data; a memo is only built for a hook that asks for one.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ServerRoute {
     pub params: std::sync::Arc<ParamsMap>,
     pub matched: std::sync::Arc<str>,
+    pub child: Option<crate::nested_router::ServerViewFn>,
 }
 
 impl ServerRoute {
@@ -270,10 +267,10 @@ where
 #[track_caller]
 fn use_url_raw() -> ArcRwSignal<Url> {
     use_context().unwrap_or_else(|| {
-        let RouterContext { current_url, .. } = use_context().expect(
+        let router: RouterContext = use_context().expect(
             "Tried to access reactive URL outside a <Router> component.",
         );
-        current_url
+        router.current_url()
     })
 }
 

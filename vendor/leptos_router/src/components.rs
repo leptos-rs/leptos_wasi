@@ -2,6 +2,8 @@ pub use super::{form::*, link::*};
 #[cfg(feature = "ssr")]
 use crate::location::RequestUrl;
 pub use crate::nested_router::Outlet;
+#[cfg(not(feature = "ssr"))]
+use crate::nested_router::NestedRoutesView;
 use crate::{
     flat_router::FlatRoutesView,
     hooks::{use_matched, use_navigate},
@@ -9,7 +11,6 @@ use crate::{
         BrowserUrl, Location, LocationChange, LocationProvider, State, Url,
     },
     navigate::NavigateOptions,
-    nested_router::NestedRoutesView,
     resolve_path::resolve_path,
     ChooseView, MatchNestedRoutes, NestedRoute, PossibleRouteMatch, RouteDefs,
     SsrMode,
@@ -72,12 +73,11 @@ where
     Chil: IntoView,
 {
     #[cfg(feature = "ssr")]
-    let (location_provider, current_url) = {
+    let (location_provider, server) = {
         let req = use_context::<RequestUrl>().expect("no RequestUrl provided");
         let parsed = req.parse().expect("could not parse RequestUrl");
-        let current_url = ArcRwSignal::new(parsed);
 
-        (None, current_url)
+        (None, Arc::new(ServerRouterLazy::new(parsed)))
     };
 
     #[cfg(not(feature = "ssr"))]
@@ -111,6 +111,7 @@ where
 
     provide_context(RouterContext {
         base,
+        #[cfg(not(feature = "ssr"))]
         current_url,
         #[cfg(not(feature = "ssr"))]
         location,
@@ -119,7 +120,7 @@ where
         #[cfg(not(feature = "ssr"))]
         query_mutations: Default::default(),
         #[cfg(feature = "ssr")]
-        server: std::sync::Arc::new(ServerRouterLazy::default()),
+        server,
         #[cfg(feature = "ssr")]
         owner: Owner::current().map(|owner| owner.downgrade()),
         set_is_routing,
@@ -131,8 +132,9 @@ where
 }
 
 #[cfg(feature = "ssr")]
-#[derive(Default)]
 pub(crate) struct ServerRouterLazy {
+    pub url: Url,
+    pub current_url: std::sync::OnceLock<ArcRwSignal<Url>>,
     pub location: std::sync::OnceLock<Location>,
     pub state: std::sync::OnceLock<ArcRwSignal<State>>,
     pub query_mutations: std::sync::OnceLock<
@@ -140,9 +142,29 @@ pub(crate) struct ServerRouterLazy {
     >,
 }
 
+#[cfg(feature = "ssr")]
+impl ServerRouterLazy {
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            current_url: std::sync::OnceLock::new(),
+            location: std::sync::OnceLock::new(),
+            state: std::sync::OnceLock::new(),
+            query_mutations: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub fn current_url(&self) -> ArcRwSignal<Url> {
+        self.current_url
+            .get_or_init(|| ArcRwSignal::new(self.url.clone()))
+            .clone()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RouterContext {
     pub base: Option<Cow<'static, str>>,
+    #[cfg(not(feature = "ssr"))]
     pub current_url: ArcRwSignal<Url>,
     #[cfg(not(feature = "ssr"))]
     pub location: Location,
@@ -163,8 +185,31 @@ pub(crate) struct RouterContext {
 }
 
 impl RouterContext {
+    pub fn with_url<T>(&self, f: impl FnOnce(&Url) -> T) -> T {
+        #[cfg(not(feature = "ssr"))]
+        {
+            f(&self.current_url.read_untracked())
+        }
+        #[cfg(feature = "ssr")]
+        {
+            f(&self.server.url)
+        }
+    }
+
+    pub fn current_url(&self) -> ArcRwSignal<Url> {
+        #[cfg(not(feature = "ssr"))]
+        {
+            self.current_url.clone()
+        }
+        #[cfg(feature = "ssr")]
+        {
+            self.server.current_url()
+        }
+    }
+
     pub fn navigate(&self, path: &str, options: NavigateOptions) {
-        let current = self.current_url.read_untracked();
+        let current_url = self.current_url();
+        let current = current_url.read_untracked();
         let resolved_to = if options.resolve {
             resolve_path(
                 self.base.as_deref().unwrap_or_default(),
@@ -233,7 +278,7 @@ impl RouterContext {
         let value = url.to_full_path();
         if current != url {
             drop(current);
-            self.current_url.set(url);
+            current_url.set(url);
         }
 
         if let Some(location_provider) = &self.location_provider {
@@ -259,12 +304,13 @@ impl RouterContext {
 impl Debug for RouterContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("RouterContext");
-        s.field("base", &self.base)
-            .field("current_url", &self.current_url);
+        s.field("base", &self.base);
         #[cfg(not(feature = "ssr"))]
-        s.field("location", &self.location);
+        s.field("current_url", &self.current_url)
+            .field("location", &self.location);
         #[cfg(feature = "ssr")]
-        s.field("location", &self.server.location);
+        s.field("url", &self.server.url)
+            .field("location", &self.server.location);
         s.finish_non_exhaustive()
     }
 }
@@ -285,39 +331,68 @@ where
     FallbackFn: FnOnce() -> Fallback + Clone + Send + 'static,
     Fallback: IntoView + 'static,
 {
-    let location = use_context::<BrowserUrl>();
-    let RouterContext {
-        current_url,
-        base,
-        set_is_routing,
-        ..
-    } = use_context()
-        .expect("<Routes> should be used inside a <Router> component");
-    let base = base.map(|base| {
-        let mut base = Oco::from(base);
-        base.upgrade_inplace();
-        base
-    });
-    let routes = RouteDefs::new_with_base(
-        children.into_inner(),
-        base.clone().unwrap_or_default(),
-    );
-    let outer_owner =
-        Owner::current().expect("creating Routes, but no Owner was found");
-    move || {
-        current_url.track();
-        outer_owner.with(|| {
-            current_url.read_untracked().provide_server_action_error()
+    #[cfg(feature = "ssr")]
+    {
+        let _ = transition;
+        let RouterContext { base, server, .. } = use_context()
+            .expect("<Routes> should be used inside a <Router> component");
+        let base = base.map(|base| {
+            let mut base = Oco::from(base);
+            base.upgrade_inplace();
+            base
         });
-        NestedRoutesView {
-            location: location.clone(),
-            routes: routes.clone(),
-            outer_owner: outer_owner.clone(),
-            current_url: current_url.clone(),
-            base: base.clone(),
-            fallback: fallback.clone(),
+        let routes = RouteDefs::new_with_base(
+            children.into_inner(),
+            base.unwrap_or_default(),
+        );
+        let outer_owner =
+            Owner::current().expect("creating Routes, but no Owner was found");
+        if !server.url.search().is_empty() {
+            server.url.provide_server_action_error();
+        }
+        crate::nested_router::ServerNestedRoutesView {
+            routes,
+            outer_owner,
+            server,
+            fallback,
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let location = use_context::<BrowserUrl>();
+        let RouterContext {
+            current_url,
+            base,
             set_is_routing,
-            transition,
+            ..
+        } = use_context()
+            .expect("<Routes> should be used inside a <Router> component");
+        let base = base.map(|base| {
+            let mut base = Oco::from(base);
+            base.upgrade_inplace();
+            base
+        });
+        let routes = RouteDefs::new_with_base(
+            children.into_inner(),
+            base.clone().unwrap_or_default(),
+        );
+        let outer_owner =
+            Owner::current().expect("creating Routes, but no Owner was found");
+        move || {
+            current_url.track();
+            outer_owner.with(|| {
+                current_url.read_untracked().provide_server_action_error()
+            });
+            NestedRoutesView {
+                location: location.clone(),
+                routes: routes.clone(),
+                outer_owner: outer_owner.clone(),
+                current_url: current_url.clone(),
+                base: base.clone(),
+                fallback: fallback.clone(),
+                set_is_routing,
+                transition,
+            }
         }
     }
 }
@@ -339,13 +414,11 @@ where
     Fallback: IntoView + 'static,
 {
     let location = use_context::<BrowserUrl>();
-    let RouterContext {
-        current_url,
-        base,
-        set_is_routing,
-        ..
-    } = use_context()
+    let router: RouterContext = use_context()
         .expect("<FlatRoutes> should be used inside a <Router> component");
+    let current_url = router.current_url();
+    let base = router.base;
+    let set_is_routing = router.set_is_routing;
 
     // TODO base
     #[allow(unused)]

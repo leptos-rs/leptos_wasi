@@ -188,13 +188,16 @@ impl Mailbox {
         }
     }
 
-    /// Takes a reply the guest left, if any, into the host's response
-    /// fields. A malformed reply is an error.
-    pub(crate) fn take_reply(
+    /// Writes a reply the guest left directly into the wire buffer `out`,
+    /// avoiding intermediate copies into `Host`. Returns `Ok(true)` if a
+    /// mailbox reply was present and written.
+    pub(crate) fn write_reply(
         self,
         data: &mut [u8],
-        host: &mut Host,
+        method: &[u8],
+        out: &mut Vec<u8>,
     ) -> Result<bool> {
+        use std::io::Write;
         if read(data, self.at, STATE) != Some(REPLY) {
             return Ok(false);
         }
@@ -213,14 +216,30 @@ impl Mailbox {
             || wasmtime::format_err!("guest pointer out of bounds");
         let headers =
             get(data, headers_at, headers_len).ok_or_else(out_of_bounds)?;
-        let mut encoded = std::mem::take(&mut host.response_headers);
-        host.declared_length = headers_into(headers, &mut encoded)?;
-        host.response_headers = encoded;
         let body = get(data, body_at, body_len).ok_or_else(out_of_bounds)?;
-        host.response_body.clear();
-        host.response_body.extend_from_slice(body);
-        host.status = status;
-        host.responded = true;
+
+        out.clear();
+        let _ = write!(
+            out,
+            "HTTP/1.1 {status} {}\r\n",
+            crate::imports::reason(status)
+        );
+        let declared = match append_headers(headers, out) {
+            Ok(declared) => declared,
+            Err(error) => {
+                out.clear();
+                return Err(error);
+            }
+        };
+        if method == b"HEAD" {
+            if let Some(length) = declared {
+                let _ = write!(out, "content-length: {length}\r\n");
+            }
+            out.extend_from_slice(b"\r\n");
+        } else {
+            let _ = write!(out, "content-length: {}\r\n\r\n", body.len());
+            out.extend_from_slice(body);
+        }
         Ok(true)
     }
 }
@@ -264,8 +283,13 @@ fn write(data: &mut [u8], at: u32, offset: u32, value: u32) -> bool {
 
 /// Checks `name: value\r\n` lines and copies them to `out`, minus the
 /// framing headers the host owns. Returns the guest's `content-length`.
+#[cfg(test)]
 fn headers_into(block: &[u8], out: &mut Vec<u8>) -> Result<Option<u64>> {
     out.clear();
+    append_headers(block, out)
+}
+
+fn append_headers(block: &[u8], out: &mut Vec<u8>) -> Result<Option<u64>> {
     let mut declared = None;
     let mut rest = block;
     while !rest.is_empty() {
@@ -460,5 +484,57 @@ mod tests {
         );
         assert_eq!(read(&data, at, REQ_FLAGS), Some(FLAG_BODY));
         assert_eq!(read(&data, at, REQ_HEADERS_LEN), Some(0));
+    }
+
+    #[test]
+    fn write_reply_formats_get_head_and_rejects_bad_headers() {
+        let mut data = vec![0; 512];
+        let at = 8u32;
+        assert!(write(&mut data, at, 0, VERSION_V2));
+        assert!(write(&mut data, at, TARGET_CAPACITY, 16));
+        assert!(write(&mut data, at, REQ_HEADERS_CAPACITY, 16));
+        assert!(write(&mut data, at, REQ_BODY_CAPACITY, 16));
+        let mailbox = Mailbox::from_memory(&data, at).unwrap();
+
+        let headers = b"content-type: text/plain\r\ncontent-length: 99\r\n";
+        let body = b"hello";
+        let h_at = 256usize;
+        let b_at = 384usize;
+        data[h_at..h_at + headers.len()].copy_from_slice(headers);
+        data[b_at..b_at + body.len()].copy_from_slice(body);
+
+        let seed_reply = |data: &mut [u8], h_len: usize| {
+            write(data, at, STATE, REPLY);
+            write(data, at, STATUS, 200);
+            write(data, at, HEADERS, u32::try_from(h_at).unwrap());
+            write(data, at, HEADERS + 4, u32::try_from(h_len).unwrap());
+            write(data, at, BODY, u32::try_from(b_at).unwrap());
+            write(data, at, BODY + 4, u32::try_from(body.len()).unwrap());
+        };
+
+        // GET writes body and replaces declared content-length with body.len().
+        seed_reply(&mut data, headers.len());
+        let mut out = Vec::new();
+        assert!(mailbox.write_reply(&mut data, b"GET", &mut out).unwrap());
+        assert_eq!(
+            out,
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\n\r\nhello"
+        );
+        assert_eq!(read(&data, at, STATE), Some(0));
+
+        // HEAD omits body and preserves declared content-length.
+        seed_reply(&mut data, headers.len());
+        assert!(mailbox.write_reply(&mut data, b"HEAD", &mut out).unwrap());
+        assert_eq!(
+            out,
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 99\r\n\r\n"
+        );
+
+        // Malformed header errors and clears `out`.
+        let bad = b"bad header: x\r\n";
+        data[h_at..h_at + bad.len()].copy_from_slice(bad);
+        seed_reply(&mut data, bad.len());
+        assert!(mailbox.write_reply(&mut data, b"GET", &mut out).is_err());
+        assert_eq!(out, b"");
     }
 }

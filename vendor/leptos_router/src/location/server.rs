@@ -53,9 +53,13 @@ impl RequestUrl {
         if !plain_path || !plain_search {
             return None;
         }
-        let search_params = url::form_urlencoded::parse(search.as_bytes())
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect::<ParamsMap>();
+        let search_params = if search.is_empty() {
+            ParamsMap::default()
+        } else {
+            url::form_urlencoded::parse(search.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<ParamsMap>()
+        };
         Some(Url {
             origin: BASE.to_string(),
             path: path.to_string(),

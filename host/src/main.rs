@@ -337,18 +337,41 @@ impl Pool {
         if lane.epoch {
             guest.store.set_epoch_deadline(ticks);
         }
-        let call = guest.handle.call_async(
-            &mut guest.store,
-            (INCOMING_REQUEST, RESPONSE_OUTPARAM),
-        );
-        let outcome = tokio::time::timeout(self.options.timeout, call).await;
+        let outcome = {
+            let started = tokio::time::Instant::now();
+            let mut call = std::pin::pin!(guest.handle.call_async(
+                &mut guest.store,
+                (INCOMING_REQUEST, RESPONSE_OUTPARAM),
+            ));
+            let mut cx =
+                std::task::Context::from_waker(std::task::Waker::noop());
+            match std::future::Future::poll(call.as_mut(), &mut cx) {
+                std::task::Poll::Ready(result) => Ok(result),
+                std::task::Poll::Pending => {
+                    let remaining =
+                        self.options.timeout.saturating_sub(started.elapsed());
+                    tokio::time::timeout(remaining, call).await
+                }
+            }
+        };
         if lane.epoch {
             guest.store.set_epoch_deadline(u64::MAX / 2);
         }
+        let mut direct_reply = false;
         let outcome = match (outcome, guest.mailbox) {
             (Ok(Ok(())), Some(mailbox)) => {
-                take_reply(&mut guest.store, mailbox)
-                    .map_or_else(|error| Ok(Err(error)), |()| Ok(Ok(())))
+                match write_reply(
+                    &mut guest.store,
+                    mailbox,
+                    request.method,
+                    out,
+                ) {
+                    Ok(written) => {
+                        direct_reply = written;
+                        Ok(Ok(()))
+                    }
+                    Err(error) => Ok(Err(error)),
+                }
             }
             (outcome, _) => outcome,
         };
@@ -362,7 +385,7 @@ impl Pool {
         );
         let mut writer = host.writer.take()?;
         let failure = match outcome {
-            Ok(Ok(())) if host.responded => None,
+            Ok(Ok(())) if direct_reply || host.responded => None,
             Ok(Ok(())) => Some((500, "guest returned no response")),
             // The epoch deadline is the same `timeout`, spent on the CPU.
             Ok(Err(error))
@@ -386,15 +409,17 @@ impl Pool {
             }
             return simple(writer, out, status, message).await;
         }
-        if host.streaming {
-            // A `HEAD` head was sent without `transfer-encoding`.
-            if host.method != b"HEAD" {
-                write_chunk(out, &host.response_body);
-                out.extend_from_slice(b"0\r\n\r\n");
+        if !direct_reply {
+            if host.streaming {
+                // A `HEAD` head was sent without `transfer-encoding`.
+                if host.method != b"HEAD" {
+                    write_chunk(out, &host.response_body);
+                    out.extend_from_slice(b"0\r\n\r\n");
+                }
+            } else {
+                host.write_head(out, Framing::Length);
+                out.extend_from_slice(&host.response_body);
             }
-        } else {
-            host.write_head(out, Framing::Length);
-            out.extend_from_slice(&host.response_body);
         }
         guest.uses += 1;
         if guest.uses < self.options.max_reuse {
@@ -464,13 +489,21 @@ fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
     let headers = &head[line_end + 2..];
     let mut body_len = None;
     for line in headers.split(|byte| *byte == b'\n') {
-        let Ok(line) = std::str::from_utf8(line) else {
+        let Some(&first) = line.first() else {
             continue;
         };
-        let Some((name, value)) = line.trim_end().split_once(':') else {
+        if !matches!(first | 0x20, b'c' | b't') {
+            continue;
+        }
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
             continue;
         };
-        if name.eq_ignore_ascii_case("content-length") {
+        let name = &line[..colon];
+        if name.eq_ignore_ascii_case(b"content-length") {
+            let Ok(value) = std::str::from_utf8(&line[colon + 1..]) else {
+                return Parsed::Invalid(400);
+            };
             // Two different lengths could be read two ways; refuse them.
             match value.trim().parse::<usize>() {
                 Ok(len) if body_len.is_none_or(|seen| seen == len) => {
@@ -478,7 +511,7 @@ fn parse(buf: &[u8], max_body: usize) -> Parsed<'_> {
                 }
                 _ => return Parsed::Invalid(400),
             }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
             return Parsed::Invalid(411);
         }
     }
@@ -618,18 +651,18 @@ async fn connection(pool: Rc<Pool>, stream: TcpStream) {
     }
 }
 
-/// Copies the request target into guest memory before `handle` runs.
-/// Copies a reply the guest left in its mailbox into the host's response.
-fn take_reply(
+/// Writes a reply the guest left in its mailbox directly into `out`.
+fn write_reply(
     store: &mut Store<Host>,
     mailbox: Mailbox,
-) -> wasmtime::Result<()> {
+    method: &[u8],
+    out: &mut Vec<u8>,
+) -> wasmtime::Result<bool> {
     let Some(memory) = store.data().memory else {
-        return Ok(());
+        return Ok(false);
     };
-    let (data, host) = memory.data_and_store_mut(store);
-    mailbox.take_reply(data, host)?;
-    Ok(())
+    let data = memory.data_mut(store);
+    mailbox.write_reply(data, method, out)
 }
 
 async fn preload_target(store: &mut Store<Host>) -> Result<()> {

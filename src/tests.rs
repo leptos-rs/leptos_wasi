@@ -380,12 +380,16 @@ fn nested_route_sees_params_query_and_matched_path() {
 fn server_outlet_works_inside_suspense_and_multiple_outlets() {
     #[component]
     fn SuspenseLayout() -> impl IntoView {
-        let ready = Resource::new(|| (), |()| async { "loaded".to_owned() });
+        // Avoid `Resource`: it spawns onto shared executor state across
+        // parallel test threads. `Suspend` + `YieldOnce` exercises both the
+        // `Suspense` dry-resolve pass and the final resolve pass deterministically.
+        let tag = RwSignal::new("loaded");
         view! {
             <Suspense fallback=|| "loading">
-                {move || {
-                    ready.get().map(|tag| view! { <div>{tag}":"<Outlet /></div> })
-                }}
+                {Suspend::new(async {
+                    YieldOnce(false).await;
+                })}
+                {move || view! { <div>{tag.get()}":"<Outlet /></div> }}
             </Suspense>
         }
     }

@@ -400,12 +400,37 @@ Combined 4-CPU A/B vs post-#64 `ultra`, median of 5 rounds (req/s):
 | `GET /api/hello` (JSON) | 322,842 | 314,059 | −2.7% |
 | Static `counter.js` | 262,958 | 265,760 | +1.1% |
 
+### Lazy SSR `Url` signal, direct `ServerNestedRoutesView`, and `POST` fast path
+
+Three additional optimizations trimmed the remaining routed-SSR gap and closed the last `POST` gap vs ntex:
+
+1. **Lazy `ArcRwSignal<Url>` + direct `ServerNestedRoutesView` (`vendor/leptos_router`)**:
+   - Stored the parsed `Url` directly in `ServerRouterLazy` on SSR and deferred `ArcRwSignal<Url>` allocation to a `OnceLock` (only created if a hook calls `use_url_raw`/`use_location`/`navigate`), avoiding an `ArcRwSignal` + `Url` clone on every SSR request.
+   - Replaced `<Routes>`'s reactive closure + `NestedRoutesView` on SSR with `ServerNestedRoutesView` (no `ArcRwSignal` tracking, no `BrowserUrl` context lookup, no `Oco` base upgrade), folded `ServerChildRoute` into `ServerRoute` (one `provide_context` per route instead of two), and skipped `form_urlencoded::parse` when `search` is empty.
+   - Cut native `ssr_cost` for `routed /` from **3,542 → 2,724 ns/request** (−23.1%) and `routed /?a=1` from **3,882 → 2,909 ns/request** (−25.1%).
+2. **Host direct mailbox reply + first-poll sync timeout bypass (`host/src/mailbox.rs`, `host/src/main.rs`)**:
+   - Added `Mailbox::write_reply` to format status, headers, and body straight from guest memory into the connection's wire `Vec<u8>`, eliminating the intermediate copy into `Host::{response_headers, response_body}`.
+   - Polled `guest.handle.call_async` once with `Waker::noop()` before registering a `tokio::time::timeout` timer entry, bypassing Tokio's timer wheel for synchronous mailbox requests, and fast-skipped non-`c`/`t` request headers during framing parsing.
+3. **Single-pass inline `POST` header parse + zero-alloc single-frame body drain (`src/request.rs`, `src/lib.rs`)**:
+   - Combined `Content-Length` validation, `Accept: text/html` probing, and `HeaderMap` construction into one pass over inline mailbox headers (`read_post_headers_and_body`) with fast `const HeaderName` matching for common headers.
+   - Drained `AxumBody` via `HttpBody::poll_frame` into `Option<Bytes>` without `into_data_stream()` or `Vec::new()` for single-frame server-function replies.
+
+Combined 4-CPU A/B vs post-#65 `ultra` (`6007d50`), median of 5 rounds (req/s):
+
+| Endpoint | 4 CPUs before | 4 CPUs after | Change | Rounds won |
+|---|---:|---:|---:|---|
+| Counter page | 56,044 | 56,678 | +1.1% | 3/5 |
+| About page | 97,817 | 105,947 | **+8.3%** | 5/5 |
+| Islands-router nav | 99,444 | 105,605 | **+6.2%** | 5/5 |
+| `POST /api/get_count` | 266,123 | 276,876 | **+4.0%** | 4/5 |
+| `POST /api/increment_count` | 224,776 | 235,552 | **+4.8%** | 5/5 |
+| `GET /api/hello` (JSON) | 317,972 | 324,255 | +2.0% | 4/5 |
+| Static `counter.js` | 260,908 | 263,192 | +0.9% | 4/5 |
+
+Head-to-head 4-CPU `bench.py` (`c=64`, 3 rotated rounds) against native `ntex`: `lean (custom host)` now beats `ntex` on **7/7 endpoints** in 3/3 rounds (`increment_count` **233,781** vs 217,349 = **1.08×**; `get_count` **281,354** vs 249,175 = **1.13×**; `about` **105,978** vs 42,005 = **2.52×**; `counter` **56,103** vs 29,430 = **1.91×**).
+
 ## Open
 
-- Routed SSR now costs about 3.7 µs against 0.9 µs without a router (down from
-  7.8 µs); the remaining gap is `Router` URL parsing + `ArcRwSignal<Url>` and
-  `Owner` setup/teardown.
-- The earlier ~7% stock `wasmtime serve` counter-page gap vs original
-  `leptos_wasi` is resolved: `lean (wasmtime serve)` now beats original
-  `leptos_wasi` on all 7/7 endpoints (1.61× on counter, 1.97× on about at 4
-  CPUs).
+- Routed SSR now costs about 2.7 µs against 0.9 µs without a router (down from
+  7.8 µs); the remaining ~1.8 µs gap is `Owner` creation/teardown and
+  `RouteDefs` matching.
