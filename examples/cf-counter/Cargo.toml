@@ -1,0 +1,59 @@
+[package]
+name = "cf-counter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.0"
+authors = ["codeitlikemiley <codeitlikemiley@gmail.com>"]
+description = "A Leptos application running as a Cloudflare Worker"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+console_error_panic_hook = "0.1"
+http = { version = "1.4", optional = true }
+leptos = { version = "=0.8.22", default-features = false }
+leptos_meta = { version = "=0.8.7", default-features = false }
+leptos_router = { version = "=0.8.17", default-features = false }
+leptos_wasi = { package = "leptos-wasi-lean", path = "../..", default-features = false, features = ["workers", "meta"], optional = true }
+worker = { version = "0.9", default-features = false, features = ["http"], optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[features]
+hydrate = ["leptos/hydrate", "dep:wasm-bindgen"]
+ssr = [
+  "leptos/ssr",
+  "leptos_meta/ssr",
+  "leptos_router/ssr",
+  "dep:http",
+  "dep:leptos_wasi",
+  "dep:worker",
+  "dep:wasm-bindgen",
+]
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[package.metadata.leptos]
+output-name = "cf_counter"
+assets-dir = "public"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+# There is no server binary in a worker deployment; cargo-leptos drives only
+# the frontend pipeline, and worker-build compiles the lib for the worker.
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+
+[workspace]
+
+[patch.crates-io]
+leptos = { path = "../../vendor/leptos" }
+leptos_meta = { path = "../../vendor/leptos_meta" }
+leptos_router = { path = "../../vendor/leptos_router" }
+tachys = { path = "../../vendor/tachys" }

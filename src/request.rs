@@ -2,10 +2,23 @@
 //! components. Headers and the body cost host calls, so they are fetched
 //! on first use and kept for the rest of the request.
 
-use crate::io::Source;
+#[cfg(feature = "wasi")]
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use std::{cell::RefCell, time::Duration};
+#[cfg(feature = "wasi")]
+use std::cell::RefCell;
+use std::time::Duration;
+
+/// The parts of a request that cost a host call to read.
+#[cfg(feature = "wasi")]
+pub(crate) trait Source {
+    fn headers(&self) -> HeaderMap;
+    /// One presence check, without copying the header list.
+    fn has_header(&self, name: &str) -> bool {
+        self.headers().contains_key(name)
+    }
+    fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused>;
+}
 
 /// Limits applied while reading a request body.
 #[derive(Clone, Copy, Debug)]
@@ -50,12 +63,14 @@ impl Refused {
     }
 }
 
+#[cfg(feature = "wasi")]
 pub(crate) enum Held {
     Wasi(wasi::http::types::IncomingRequest),
     #[cfg(test)]
     Fake(std::rc::Rc<dyn Source>),
 }
 
+#[cfg(feature = "wasi")]
 impl Held {
     fn source(&self) -> &dyn Source {
         match self {
@@ -66,6 +81,7 @@ impl Held {
     }
 }
 
+#[cfg(feature = "wasi")]
 struct Current {
     held: Held,
     inline_headers: Option<&'static [u8]>,
@@ -73,17 +89,99 @@ struct Current {
     headers: Option<HeaderMap>,
 }
 
+#[cfg(feature = "wasi")]
 thread_local! {
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
 }
 
+/// Per-request headers installed on the reactive [`leptos::prelude::Owner`]
+/// under `workers` so concurrent interleaved `fetch()` calls in one isolate
+/// never share `thread_local!` request state.
+#[cfg(feature = "workers")]
+#[derive(Clone)]
+pub(crate) struct WorkerRequestHeaders(
+    pub(crate) std::sync::Arc<LazyWorkerHeaders>,
+);
+
+#[cfg(feature = "workers")]
+pub(crate) struct LazyWorkerHeaders {
+    loaded: std::sync::OnceLock<HeaderMap>,
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+    raw: Option<SyncWebRequest>,
+}
+
+#[cfg(all(
+    feature = "workers",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+struct SyncWebRequest(worker::web_sys::Request);
+
+#[cfg(all(
+    feature = "workers",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+// SAFETY: `wasm32` without `atomics` is single-threaded; `Owner` context is
+// only ever accessed on the same isolate thread that received the request.
+unsafe impl Send for SyncWebRequest {}
+
+#[cfg(all(
+    feature = "workers",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+// SAFETY: `wasm32` without `atomics` is single-threaded; see `Send` above.
+unsafe impl Sync for SyncWebRequest {}
+
+#[cfg(feature = "workers")]
+impl LazyWorkerHeaders {
+    pub(crate) fn eager(headers: HeaderMap) -> Self {
+        let loaded = std::sync::OnceLock::new();
+        let _ = loaded.set(headers);
+        Self {
+            loaded,
+            #[cfg(all(
+                target_arch = "wasm32",
+                not(target_feature = "atomics")
+            ))]
+            raw: None,
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+    pub(crate) fn lazy(request: worker::web_sys::Request) -> Self {
+        Self {
+            loaded: std::sync::OnceLock::new(),
+            raw: Some(SyncWebRequest(request)),
+        }
+    }
+
+    pub(crate) fn get(&self) -> &HeaderMap {
+        self.loaded.get_or_init(|| {
+            #[cfg(all(
+                target_arch = "wasm32",
+                not(target_feature = "atomics")
+            ))]
+            if let Some(req) = &self.raw {
+                return crate::workers::header_map_from_web_headers(
+                    &req.0.headers(),
+                );
+            }
+            HeaderMap::new()
+        })
+    }
+}
+
 /// Makes `held` the current request until [`end`].
+#[cfg(feature = "wasi")]
 pub(crate) fn begin(held: Held) {
     begin_direct(held, None, None);
 }
 
 /// Makes `held` the current request with optional mailbox-inlined raw
 /// headers and body until [`end`].
+#[cfg(feature = "wasi")]
 pub(crate) fn begin_direct(
     held: Held,
     inline_headers: Option<&'static [u8]>,
@@ -98,6 +196,7 @@ pub(crate) fn begin_direct(
 }
 
 /// Ends the current request and returns it, so it is dropped by the caller.
+#[cfg(feature = "wasi")]
 pub(crate) fn end() -> Option<Held> {
     CURRENT.take().map(|current| current.held)
 }
@@ -105,32 +204,45 @@ pub(crate) fn end() -> Option<Held> {
 /// Runs `f` with the request headers, fetching them on first use.
 /// Outside a request, `f` sees an empty map.
 pub fn with_headers<T>(f: impl FnOnce(&HeaderMap) -> T) -> T {
-    let fetched = CURRENT.with_borrow(|current| match current {
-        Some(current) if current.headers.is_none() => {
-            Some(match current.inline_headers {
-                Some(raw) => parse_raw_headers(raw),
-                None => current.held.source().headers(),
-            })
-        }
-        _ => None,
-    });
-    if let Some(headers) = fetched {
-        CURRENT.with_borrow_mut(|current| {
-            if let Some(current) = current {
-                current.headers = Some(headers);
-            }
-        });
+    #[cfg(feature = "workers")]
+    if let Some(headers) =
+        leptos::prelude::use_context::<WorkerRequestHeaders>()
+    {
+        return f(headers.0.get());
     }
-    // Only shared borrows from here, so `f` may read headers again.
-    CURRENT.with_borrow(|current| {
-        match current
-            .as_ref()
-            .and_then(|current| current.headers.as_ref())
-        {
-            Some(headers) => f(headers),
-            None => f(&HeaderMap::new()),
+    #[cfg(feature = "wasi")]
+    {
+        let fetched = CURRENT.with_borrow(|current| match current {
+            Some(current) if current.headers.is_none() => {
+                Some(match current.inline_headers {
+                    Some(raw) => parse_raw_headers(raw),
+                    None => current.held.source().headers(),
+                })
+            }
+            _ => None,
+        });
+        if let Some(headers) = fetched {
+            CURRENT.with_borrow_mut(|current| {
+                if let Some(current) = current {
+                    current.headers = Some(headers);
+                }
+            });
         }
-    })
+        // Only shared borrows from here, so `f` may read headers again.
+        CURRENT.with_borrow(|current| {
+            match current
+                .as_ref()
+                .and_then(|current| current.headers.as_ref())
+            {
+                Some(headers) => f(headers),
+                None => f(&HeaderMap::new()),
+            }
+        })
+    }
+    #[cfg(not(feature = "wasi"))]
+    {
+        f(&HeaderMap::new())
+    }
 }
 
 /// A copy of the request headers.
@@ -146,6 +258,7 @@ pub fn request_header(name: impl header::AsHeaderName) -> Option<HeaderValue> {
 /// Whether the request has header `name` (lowercase). Uses the fetched
 /// headers if present, scans inline mailbox headers if available, or else
 /// asks the host for this one name only.
+#[cfg(feature = "wasi")]
 #[cfg_attr(
     not(any(test, feature = "islands-router")),
     expect(dead_code, reason = "only the islands router asks for one header")
@@ -166,6 +279,7 @@ pub(crate) fn has_header(name: &str) -> bool {
 }
 
 /// Whether the headers have been fetched from the host yet.
+#[cfg(feature = "wasi")]
 pub(crate) fn headers_loaded() -> bool {
     CURRENT.with_borrow(|current| {
         current
@@ -179,6 +293,7 @@ pub(crate) fn headers_loaded() -> bool {
 /// When headers arrived inline via the mailbox and have not been cached in
 /// `CURRENT.headers` yet, parses directly into a fresh `HeaderMap` instead
 /// of populating the cache and immediately cloning it.
+#[cfg(feature = "wasi")]
 pub(crate) fn headers_for_request() -> HeaderMap {
     let inline = CURRENT.with_borrow(|current| match current {
         Some(Current {
@@ -196,6 +311,7 @@ pub(crate) fn headers_for_request() -> HeaderMap {
 
 /// Fast zero-allocation check for whether inline mailbox headers might
 /// accept HTML (used to decide whether `forms::apply` needs full headers).
+#[cfg(feature = "wasi")]
 pub(crate) fn inline_may_accept_html() -> bool {
     CURRENT.with_borrow(|current| match current {
         Some(Current {
@@ -217,6 +333,7 @@ pub(crate) fn inline_may_accept_html() -> bool {
     })
 }
 
+#[cfg(feature = "wasi")]
 fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -225,6 +342,7 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// Single-pass header parse, `Content-Length` check, `Accept: text/html`
 /// probe, and body read for non-GET server functions.
+#[cfg(feature = "wasi")]
 pub(crate) fn read_post_headers_and_body(
     policy: BodyPolicy,
 ) -> Result<(HeaderMap, Bytes, bool), Refused> {
@@ -293,6 +411,7 @@ pub(crate) fn read_post_headers_and_body(
 }
 
 /// Checks `Content-Length` against the policy, then reads the body.
+#[cfg(feature = "wasi")]
 pub(crate) fn read_body(policy: BodyPolicy) -> Result<Bytes, Refused> {
     let inline_raw = CURRENT.with_borrow(|current| match current {
         Some(Current {
@@ -314,6 +433,7 @@ pub(crate) fn read_body(policy: BodyPolicy) -> Result<Bytes, Refused> {
     read_body_unchecked(policy)
 }
 
+#[cfg(feature = "wasi")]
 fn read_body_unchecked(policy: BodyPolicy) -> Result<Bytes, Refused> {
     CURRENT.with_borrow(|current| match current {
         Some(Current {
@@ -336,6 +456,7 @@ fn read_body_unchecked(policy: BodyPolicy) -> Result<Bytes, Refused> {
     })
 }
 
+#[cfg(feature = "wasi")]
 #[cfg_attr(
     not(any(test, feature = "islands-router")),
     expect(dead_code, reason = "only the islands router asks for one header")
@@ -348,6 +469,7 @@ fn raw_has_header(raw: &[u8], name: &[u8]) -> bool {
     })
 }
 
+#[cfg(feature = "wasi")]
 fn raw_content_length(raw: &[u8]) -> Result<Option<u64>, Refused> {
     let mut declared = None;
     for line in raw.split(|byte| *byte == b'\n') {
@@ -371,6 +493,7 @@ fn raw_content_length(raw: &[u8]) -> Result<Option<u64>, Refused> {
     Ok(declared)
 }
 
+#[cfg(feature = "wasi")]
 fn fast_header_name(name: &[u8]) -> Option<header::HeaderName> {
     match name.len() {
         4 if name.eq_ignore_ascii_case(b"host") => Some(header::HOST),
@@ -389,6 +512,7 @@ fn fast_header_name(name: &[u8]) -> Option<header::HeaderName> {
     }
 }
 
+#[cfg(feature = "wasi")]
 fn parse_raw_headers(raw: &[u8]) -> HeaderMap {
     let mut map = HeaderMap::with_capacity(8);
     for line in raw.split(|byte| *byte == b'\n') {
@@ -446,7 +570,7 @@ fn parse_content_length_value(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wasi"))]
 mod tests {
     use super::*;
     use std::cell::Cell;

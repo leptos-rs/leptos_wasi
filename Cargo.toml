@@ -14,6 +14,8 @@ axum = { version = "0.8", default-features = false }
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
+http-body = { version = "1", optional = true }
+hydration_context = { version = "0.3", optional = true }
 http-body-util = "0.1"
 leptos = { version = "=0.8.22", default-features = false, features = ["ssr"] }
 leptos_router = { version = "=0.8.17", features = ["ssr"] }
@@ -21,10 +23,23 @@ leptos_meta = { version = "=0.8.7", features = ["ssr"], optional = true }
 memchr = "2"
 server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
-wasi = "=0.14.7"
+wasi = { version = "=0.14.7", optional = true }
+worker = { version = "0.9", default-features = false, features = ["http"], optional = true }
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
+# Enable `getrandom`'s `wasm_js` backend for `wasm32-unknown-unknown` when the
+# `workers` feature is active so applications only need
+# `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'` and do not pin versions.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+
 [features]
+default = ["wasi"]
+# WASI Preview 2 (`wasi:http/incoming-handler@0.2`) + custom-host mailbox.
+wasi = ["dep:wasi"]
+# Cloudflare Workers (`wasm32-unknown-unknown` via the `worker` crate).
+workers = ["dep:worker", "dep:http-body", "dep:hydration_context", "dep:getrandom", "dep:getrandom03"]
 # `App::meta`: leptos_meta tags injected into `<head>`.
 meta = ["dep:leptos_meta"]
 # `App::nonce` and `App::csp`: a per-page CSP nonce.

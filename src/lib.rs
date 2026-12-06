@@ -21,14 +21,20 @@
 //! by then is flushed first, so slow responses stream.
 
 mod assets;
+#[cfg(feature = "wasi")]
 mod direct;
+#[cfg(feature = "wasi")]
 mod exec;
 mod forms;
+#[cfg(feature = "wasi")]
 pub mod host;
+#[cfg(feature = "wasi")]
 mod io;
 mod request;
 mod routes;
 mod split;
+#[cfg(feature = "workers")]
+pub mod workers;
 
 pub use assets::{
     Assets, PathError, content_type, normalize as normalize_asset_path,
@@ -40,28 +46,36 @@ pub use routes::{Mode, RouteError};
 
 use axum::body::Body as AxumBody;
 use bytes::Bytes;
-use futures::{FutureExt, Stream, StreamExt};
+#[cfg(feature = "wasi")]
+use futures::FutureExt;
+use futures::{Stream, StreamExt};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
     header,
 };
+#[cfg(feature = "wasi")]
 use io::Sink;
 use leptos::prelude::*;
+#[cfg(feature = "wasi")]
 use leptos_router::location::RequestUrl;
+#[cfg(feature = "wasi")]
 use request::Held;
 use routes::Table;
 use server_fn::{ServerFn, axum::AxumServerFnBackend};
 use split::Split;
+#[cfg(feature = "wasi")]
+use std::future::ready;
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
-    future::{Future, ready},
+    future::Future,
     pin::Pin,
     time::Duration,
 };
+#[cfg(feature = "wasi")]
 pub use wasi::http::types::{IncomingRequest, ResponseOutparam};
 
-const HTML: &str = "text/html; charset=utf-8";
+pub(crate) const HTML: &str = "text/html; charset=utf-8";
 
 /// A response body: already in memory, or produced over time.
 #[non_exhaustive]
@@ -125,9 +139,32 @@ impl Reply {
 }
 
 #[derive(Default)]
-struct Overrides {
+pub(crate) struct Overrides {
     status: Option<StatusCode>,
     headers: HeaderMap,
+}
+
+/// Per-request [`Overrides`] stored on the reactive [`Owner`] under `workers`
+/// so concurrent interleaved `fetch()` calls in one isolate never share
+/// `thread_local!` response state.
+#[cfg(feature = "workers")]
+#[derive(Clone, Default)]
+pub(crate) struct WorkerOverrides(
+    std::sync::Arc<std::sync::Mutex<Option<Overrides>>>,
+);
+
+#[cfg(feature = "workers")]
+impl WorkerOverrides {
+    pub(crate) fn apply(&self, reply: &mut Reply) {
+        let taken = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(o) = taken {
+            apply_overrides(reply, o);
+        }
+    }
 }
 
 /// Lets a server function or a component change the response status and
@@ -136,6 +173,7 @@ struct Overrides {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResponseOptions(());
 
+#[cfg(feature = "wasi")]
 thread_local! {
     // Per-request state lives here, not in the reactive owner, so a request
     // that never changes its response allocates nothing for it.
@@ -144,9 +182,21 @@ thread_local! {
 
 impl ResponseOptions {
     fn edit(change: impl FnOnce(&mut Overrides)) {
+        #[cfg(feature = "workers")]
+        if let Some(slot) = leptos::prelude::use_context::<WorkerOverrides>() {
+            let mut guard = slot
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            change(guard.get_or_insert_with(Overrides::default));
+            return;
+        }
+        #[cfg(feature = "wasi")]
         OVERRIDES.with_borrow_mut(|overrides| {
             change(overrides.get_or_insert_with(Overrides::default));
         });
+        #[cfg(not(feature = "wasi"))]
+        let _ = change;
     }
 
     /// Sets the response status.
@@ -176,30 +226,37 @@ impl ResponseOptions {
         }
     }
 
+    #[cfg(feature = "wasi")]
     fn clear() {
         OVERRIDES.with_borrow_mut(|overrides| *overrides = None);
     }
 
+    #[cfg(feature = "wasi")]
     fn apply(reply: &mut Reply) {
-        let Some(mut o) = OVERRIDES.with_borrow_mut(Option::take) else {
+        let Some(o) = OVERRIDES.with_borrow_mut(Option::take) else {
             return;
         };
-        if let Some(status) = o.status {
-            reply.status = status;
-        }
-        let mut last = None;
-        for (name, value) in o.headers.drain() {
-            // `drain` yields the name once per run of equal names.
-            match name.or(last.clone()) {
-                Some(name) if last.as_ref() == Some(&name) => {
-                    reply.headers.append(name, value);
-                }
-                Some(name) => {
-                    last = Some(name.clone());
-                    reply.headers.insert(name, value);
-                }
-                None => {}
+        apply_overrides(reply, o);
+    }
+}
+
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) fn apply_overrides(reply: &mut Reply, mut o: Overrides) {
+    if let Some(status) = o.status {
+        reply.status = status;
+    }
+    let mut last = None;
+    for (name, value) in o.headers.drain() {
+        // `drain` yields the name once per run of equal names.
+        match name.or(last.clone()) {
+            Some(name) if last.as_ref() == Some(&name) => {
+                reply.headers.append(name, value);
             }
+            Some(name) => {
+                last = Some(name.clone());
+                reply.headers.insert(name, value);
+            }
+            None => {}
         }
     }
 }
@@ -210,12 +267,14 @@ pub fn use_response() -> ResponseOptions {
 }
 
 /// The reactive scope a streamed reply must be polled in.
-struct Scope {
-    owner: Owner,
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) struct Scope {
+    pub(crate) owner: Owner,
 }
 
+#[cfg(any(feature = "wasi", feature = "workers"))]
 impl Scope {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             owner: Owner::new(),
         }
@@ -307,6 +366,7 @@ impl Default for App {
 impl App {
     /// An app with no routes: every request answers 404.
     pub fn new() -> Self {
+        #[cfg(feature = "wasi")]
         exec::init();
         Self {
             server_fns: HashMap::new(),
@@ -440,11 +500,12 @@ impl App {
         }
     }
 
-    fn route_table(&self) -> Option<&Table> {
+    pub(crate) fn route_table(&self) -> Option<&Table> {
         self.routes
             .get_or_init(|| {
                 let table = self.shell.as_deref().and_then(Table::discover);
                 // Discovery runs the shell; what it set is not a response.
+                #[cfg(feature = "wasi")]
                 ResponseOptions::clear();
                 table
             })
@@ -563,6 +624,7 @@ impl App {
     }
 
     /// Handles one request.
+    #[cfg(feature = "wasi")]
     pub fn handle(&self, request: IncomingRequest, out: ResponseOutparam) {
         if let Some(direct) = direct::take_request() {
             request::begin_direct(
@@ -587,6 +649,7 @@ impl App {
     }
 
     /// Answers the current request into `out`.
+    #[cfg(feature = "wasi")]
     fn serve(&self, target: &str, method: Method, out: &mut dyn Output) {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!(
@@ -610,6 +673,7 @@ impl App {
         clippy::too_many_lines,
         reason = "the request dispatch order reads best in one place"
     )]
+    #[cfg(feature = "wasi")]
     fn respond(
         &self,
         target: &str,
@@ -922,9 +986,8 @@ impl App {
     }
 }
 
-/// The page's HTML stream; with `islands-router`, with the branch markers
-/// the islands router diffs against.
 /// `http::request::Parts` for code written against other integrations.
+#[cfg(feature = "wasi")]
 fn parts(target: &str, method: &Method) -> Option<http::request::Parts> {
     let (mut parts, ()) = Request::builder()
         .method(method.clone())
@@ -956,7 +1019,8 @@ fn render(
     }
 }
 
-fn page_body(
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) fn page_body(
     html: impl Stream<Item = String> + 'static,
     rewrite: Option<Rewrite>,
 ) -> Body {
@@ -969,15 +1033,17 @@ fn page_body(
 }
 
 /// Per-page edits to the rendered HTML, only built when a feature needs one.
-struct Rewrite {
-    split: Option<(Split, leptos::PrefetchLazyFn)>,
-    crossorigin: Option<(String, String)>,
-    nonce: Option<String>,
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) struct Rewrite {
+    pub(crate) split: Option<(Split, leptos::PrefetchLazyFn)>,
+    pub(crate) crossorigin: Option<(String, String)>,
+    pub(crate) nonce: Option<String>,
 }
 
+#[cfg(any(feature = "wasi", feature = "workers"))]
 impl Rewrite {
     /// Applies every edit in one scan of `<head>` and at most one copy.
-    fn chunk(&mut self, chunk: String) -> String {
+    pub(crate) fn chunk(&mut self, chunk: String) -> String {
         // The first chunk holds `<head>`; lazy modules requested later
         // (inside `<Suspense>`) get no preload link.
         let links = self
@@ -1020,17 +1086,20 @@ impl Rewrite {
 }
 
 /// Appends `kept` then `insert` to the rewritten chunk, starting it if needed.
+#[cfg(any(feature = "wasi", feature = "workers"))]
 fn splice(out: &mut Option<String>, capacity: usize, kept: &str, insert: &str) {
     let out = out.get_or_insert_with(|| String::with_capacity(capacity + 256));
     out.push_str(kept);
     out.push_str(insert);
 }
 
-fn internal_error() -> Reply {
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) fn internal_error() -> Reply {
     Reply::text("Internal error").with_status(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-fn refusal(refused: Refused) -> Reply {
+#[cfg(any(feature = "wasi", feature = "workers"))]
+pub(crate) fn refusal(refused: Refused) -> Reply {
     let message = match refused {
         Refused::BadLength => "Invalid Content-Length",
         Refused::TooLarge => "Request body too large",
@@ -1045,8 +1114,10 @@ fn refusal(refused: Refused) -> Reply {
 const DEFAULT_SPLIT_LOADER: &str = "__wasm_split.______________________.js";
 
 /// Answers `HEAD`: the head of the `GET` response, without its body.
+#[cfg(feature = "wasi")]
 struct HeadOnly<'a>(&'a mut dyn Output);
 
+#[cfg(feature = "wasi")]
 impl Output for HeadOnly<'_> {
     fn started(&self) -> bool {
         self.0.started()
@@ -1064,10 +1135,10 @@ impl Output for HeadOnly<'_> {
 }
 
 /// Records the response status on the request span.
-#[cfg(feature = "tracing")]
+#[cfg(all(feature = "wasi", feature = "tracing"))]
 struct Traced<'a>(&'a mut dyn Output);
 
-#[cfg(feature = "tracing")]
+#[cfg(all(feature = "wasi", feature = "tracing"))]
 impl Output for Traced<'_> {
     fn started(&self) -> bool {
         self.0.started()
@@ -1089,6 +1160,7 @@ impl Output for Traced<'_> {
 }
 
 /// Where a reply's head and body go.
+#[cfg(feature = "wasi")]
 trait Output {
     fn started(&self) -> bool;
     fn start(&mut self, status: StatusCode, headers: &HeaderMap);
@@ -1104,6 +1176,7 @@ trait Output {
     }
 }
 
+#[cfg(feature = "wasi")]
 impl Output for Sink {
     fn started(&self) -> bool {
         Sink::started(self)
@@ -1121,6 +1194,7 @@ impl Output for Sink {
 
 /// Sends a reply. A body that is ready without waiting goes out in one
 /// write; otherwise what exists is flushed each time the guest has to wait.
+#[cfg(feature = "wasi")]
 fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
     let body = std::mem::replace(&mut reply.body, Body::Full(Bytes::new()));
     let mut stream = match body {
@@ -1222,5 +1296,5 @@ fn deliver(mut reply: Reply, scope: Option<&Scope>, out: &mut dyn Output) {
     drop(stream);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wasi"))]
 mod tests;

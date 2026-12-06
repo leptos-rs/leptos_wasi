@@ -1,0 +1,11 @@
+# `getrandom` refuses to pick a backend on wasm32-unknown-unknown without an
+# explicit choice. The `wasm_js` backend (JS `crypto.getRandomValues`, which
+# workerd provides) is the right one for a worker; leptos_wasi's `workers`
+# feature already enables the corresponding crate features, so applications
+# only need this cfg. `--check-cfg` in recent toolchains also wants the
+# `--check-cfg` entries to silence unexpected-cfg warnings.
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "--cfg", "getrandom_backend=\"wasm_js\"",
+  "--check-cfg", "cfg(getrandom_backend,values(\"wasm_js\"))",
+]

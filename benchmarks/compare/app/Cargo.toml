@@ -24,6 +24,11 @@ console_error_panic_hook = { version = "0.1", optional = true }
 uuid = { version = "1.18", features = ["js", "v4"], optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
 
+# `worker-build` sets `WASM_BINDGEN_USE_JS_SYS=1`, which `#[island(lazy)]`
+# expands on `wasm32-unknown-unknown`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "0.3"
+
 [features]
 ssr = [
     "leptos/ssr",

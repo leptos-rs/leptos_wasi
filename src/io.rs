@@ -1,7 +1,7 @@
 //! Every `wasi:http` call the adapter makes for the incoming request and
 //! its response lives in this file.
 
-use crate::request::{BodyPolicy, Refused};
+use crate::request::{BodyPolicy, Refused, Source};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use wasi::{
@@ -15,16 +15,6 @@ use wasi::{
         streams::{OutputStream, StreamError},
     },
 };
-
-/// The parts of a request that cost a host call to read.
-pub(crate) trait Source {
-    fn headers(&self) -> HeaderMap;
-    /// One presence check, without copying the header list.
-    fn has_header(&self, name: &str) -> bool {
-        self.headers().contains_key(name)
-    }
-    fn body(&self, policy: BodyPolicy) -> Result<Bytes, Refused>;
-}
 
 pub(crate) fn method(request: &IncomingRequest) -> Method {
     match request.method() {

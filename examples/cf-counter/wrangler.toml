@@ -1,0 +1,30 @@
+name = "cf-counter"
+main = "build/index.js"
+compatibility_date = "2026-04-22"
+
+# cargo-leptos builds the browser bundle and assets; worker-build compiles
+# the lib's ssr feature into the worker module. wrangler runs this for both
+# `wrangler dev` and `wrangler deploy`.
+[build]
+command = "cargo leptos build --release && LEPTOS_OUTPUT_NAME=cf_counter worker-build --release --features ssr"
+
+# Static assets are served by the platform without invoking the worker:
+# /pkg/... (hydration wasm, js, css) and everything under public/.
+[assets]
+directory = "./target/site"
+
+# The counter's authoritative store. One named object ("counter") holds the
+# total; increments are transactional inside the object, so concurrent or
+# cross-region clicks cannot lose updates the way the KV version could.
+# Durable Objects need no provisioning: the binding and migration below are
+# the whole setup.
+[[durable_objects.bindings]]
+name = "COUNTER"
+class_name = "Counter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Counter"]
+
+[observability]
+enabled = true

@@ -429,6 +429,16 @@ Combined 4-CPU A/B vs post-#65 `ultra` (`6007d50`), median of 5 rounds (req/s):
 
 Head-to-head 4-CPU `bench.py` (`c=64`, 3 rotated rounds) against native `ntex`: `lean (custom host)` now beats `ntex` on **7/7 endpoints** in 3/3 rounds (`increment_count` **233,781** vs 217,349 = **1.08×**; `get_count` **281,354** vs 249,175 = **1.13×**; `about` **105,978** vs 42,005 = **2.52×**; `counter` **56,103** vs 29,430 = **1.91×**).
 
+### Cloudflare Workers support (`workers` feature, zero WASI regression)
+
+Added Cloudflare Workers support (`wasm32-unknown-unknown`, `worker = "0.9"`) while keeping `default = ["wasi"]` so WASI/custom-host builds compile the exact same code path with zero overhead:
+
+- **Feature gating (`Cargo.toml`, `src/lib.rs`, `src/request.rs`, `src/io.rs`)**: WASI modules (`io`, `direct`, `exec`, `host`) and `App::handle` are gated under `wasi` (default); `workers` enables `src/workers.rs` (`WorkersExecutor`, `WorkerBody`, `App::handle_worker`, `App::handle_worker_with_context`, plus zero-bridge `App::handle_web` / `App::handle_web_with_context`) with `Owner`-scoped lazy request headers and `ResponseOptions` overrides so concurrent interleaved `fetch()` calls inside one V8 isolate never leak state across `.await` points.
+- **Direct Web API fast path (`handle_web` / `handle_web_js`)**: `worker`'s `http::Request`/`http::Response` bridge eagerly iterates JS `Headers` on every request and pipes even ready `Body::Full` responses through a JS `ReadableStream` + `BigInt` + `FixedLengthStream`, and `#[worker::event(fetch)]` wraps every request in an `async` `Proxy` + `future_to_promise` JS `Promise`. Bypassing both with `App::handle_web` / `App::handle_web_js` (lazy headers with 1-crossing `flatten_web_headers` on POST, `array_buffer()` for `Content-Length`-bounded POSTs, synchronous `SYNC_QUEUE` drain for `leptos::task::tick()` inside `leptos_meta::inject_meta_context` so synchronous `.meta()` pages land in `Body::Full` with exact `Content-Length`, direct `Uint8Array::view` `Response` for ready bodies, `ReadableStream` only for real `<Suspense>` streams, and sync-first `Response | Promise<Response>` return) lifted raw 1-CPU `workerd serve` throughput **2.21×–4.20×** (bare JS `workerd` ceiling on this box: 18,719 req/s):
+  - `benchmarks/compare/workers` (islands + islands-router + external `HydrationScripts` + split wasm + CSP nonce, `browser_test.py` **PASS**, raw 1-CPU `workerd serve`, `oha -c 16 -z 8s`): counter `2,796 → 6,172` (**2.21×**), about `3,334 → 8,678` (**2.60×**), islands-router `3,377 → 8,396` (**2.49×**), `POST /api/get_count` `2,978 → 11,487` (**3.86×**), `POST /api/increment_count` `2,944 → 7,957` (**2.70×**), `GET /api/hello` `3,239 → 13,609` (**4.20×**), static `counter.js` `3,142 → 11,625` req/s (**3.70×**).
+  - `examples/cf-counter` (full hydration + `<Suspense>` + `<Resource>` + Durable Object `Counter` + 404): Chromium CDP verification **PASS** (increment + reload persistence + 404 + 0 errors).
+- **Wasmtime custom-host zero-regression check** (`ab-custom-host.sh` vs `origin/ultra`, 1-CPU median of 3 rounds): counter `+1.22%`, about `+1.25%`, islands-router `+0.04%`, `get_count` `+1.10%`, `increment_count` `+2.29%`, `hello` `+2.51%`, static `-0.32%`.
+
 ## Open
 
 - Routed SSR now costs about 2.7 µs against 0.9 µs without a router (down from

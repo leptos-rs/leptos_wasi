@@ -1,0 +1,9 @@
+name = "compare-workers"
+main = "build/index.js"
+compatibility_date = "2026-04-22"
+
+[build]
+command = "worker-build --release"
+
+[assets]
+directory = "../target/site"

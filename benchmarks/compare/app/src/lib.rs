@@ -292,11 +292,11 @@ pub async fn hello() -> Result<Message, ServerFnError<String>> {
 }
 
 fn new_operation_id() -> String {
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(feature = "hydrate")]
     {
         return uuid::Uuid::new_v4().simple().to_string();
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(not(feature = "hydrate"))]
     {
         String::new()
     }

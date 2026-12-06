@@ -1,4 +1,7 @@
 target/
+.wrangler/
+examples/cf-counter/build/
+benchmarks/compare/workers/build/
 **/*.rs.bk
 rustc-ice-*.txt
 __pycache__/

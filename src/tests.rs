@@ -8,12 +8,12 @@
 
 use super::*;
 use futures::stream;
-use io::Source;
 use leptos_router::{
     components::{A, Outlet, ParentRoute, Redirect, Route, Router, Routes},
     hooks::{use_matched, use_params_map, use_query_map},
     path,
 };
+use request::Source;
 use request::{BodyPolicy, Refused};
 use server_fn::codec::{GetUrl, PostUrl};
 use std::{cell::Cell, rc::Rc};

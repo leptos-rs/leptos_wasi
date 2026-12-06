@@ -1,0 +1,31 @@
+[package]
+name = "compare-workers"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+compare-app = { path = "../app", features = ["ssr"] }
+http = "1"
+leptos = { version = "=0.8.22", features = ["ssr"] }
+leptos-wasi-lean = { path = "../../..", default-features = false, features = ["workers", "meta", "nonce", "islands-router", "external-hydration"] }
+talc = "5"
+worker = { version = "0.9", default-features = false, features = ["http"] }
+
+[workspace]
+
+[patch.crates-io]
+leptos = { path = "../../../vendor/leptos" }
+leptos_meta = { path = "../../../vendor/leptos_meta" }
+leptos_router = { path = "../../../vendor/leptos_router" }
+tachys = { path = "../../../vendor/tachys" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
