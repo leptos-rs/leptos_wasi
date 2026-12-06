@@ -1,0 +1,8 @@
+apiVersion: core.spinkube.dev/v1alpha1
+kind: SpinApp
+metadata:
+  name: compare-spin-p3
+spec:
+  image: "ghcr.io/example/compare-spin-p3:0.1.0"
+  executor: containerd-shim-spin
+  replicas: 2

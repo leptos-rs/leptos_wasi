@@ -439,6 +439,25 @@ Added Cloudflare Workers support (`wasm32-unknown-unknown`, `worker = "0.9"`) wh
   - `examples/cf-counter` (full hydration + `<Suspense>` + `<Resource>` + Durable Object `Counter` + 404): Chromium CDP verification **PASS** (increment + reload persistence + 404 + 0 errors).
 - **Wasmtime custom-host zero-regression check** (`ab-custom-host.sh` vs `origin/ultra`, 1-CPU median of 3 rounds): counter `+1.22%`, about `+1.25%`, islands-router `+0.04%`, `get_count` `+1.10%`, `increment_count` `+2.29%`, `hello` `+2.51%`, static `-0.32%`.
 
+### Spin 4.3.0 / SpinKube WASIp3 support (`wasip3` feature, 4.9×–20.2× over WASIp2 on Spin)
+
+Added WASI Preview 3 (`wasi:http/handler@0.3.2`, `wasip3 = "0.10.0"`, compiled with `wasm32-wasip2`) behind an opt-in `wasip3` feature while keeping `default = ["wasi"]` untouched for Wasmtime/custom-host builds:
+
+- **Why WASIp3 matters on Spin / SpinKube**: Spin 4.3.0 runs existing WASIp2 (`wasi:http/incoming-handler@0.2.12`) components out of the box, but forces `max-instance-reuse-count = 1` on WASIp2, so every request pays full Wasm instantiation + `App::new()` + split manifest parsing. WASIp3 (`wasi:http/handler@0.3.2`) enables instance reuse (`128` requests / `16` concurrent by default, tunable via `--max-instance-reuse-count` and `--max-instance-concurrent-reuse-count`), amortizing instantiation and `App` setup to ~0.
+- **Adapter (`src/wasip3.rs`)**: `Wasip3Executor` (`any_spawner::CustomExecutor` backed by `wasip3::spawn_local` + synchronous `SYNC_QUEUE` drain so synchronous `.meta()` pages settle into `Body::Full` with exact `Content-Length`), `App::handle_wasip3` / `App::handle_wasip3_with_context`, `Owner`-scoped lazy request headers (`LazyWorkerHeaders::lazy_p3`) and `ResponseOptions` overrides for concurrent interleaved requests inside a reused instance, and `wasip3::clocks::monotonic_clock::wait_for` body timeouts.
+- **Comparison app (`benchmarks/compare/spin-p3/`)**: `spin.toml`, `spinkube.yaml` (`core.spinkube.dev/v1alpha1` `SpinApp`, `executor: containerd-shim-spin`, verified with `spin kube scaffold`), embedded `/pkg` assets, `wasm-tools component wit` verified exporting `wasi:http/handler@0.3.2`, Chromium `browser_test.py` **PASS** (`PASS spin_p3`).
+- **1-CPU Spin 4.3.0 throughput** (`RUST_LOG=error`, `oha -c 16 -z 6s --http-version 1.1`, 100% HTTP 200):
+
+| Endpoint | WASIp2 on Spin 4.3.0 (`compare_lean`) | WASIp3 default (`reuse=128`) | WASIp3 (`reuse=10000`) | Speedup |
+|---|---:|---:|---:|---:|
+| Counter page (`GET /`) | 1,004 | **4,428** (p99 7.94 ms) | **4,933** (p99 5.39 ms) | **4.9×** |
+| About page (`GET /about`) | 1,068 | **5,682** (p99 6.67 ms) | **5,702** (p99 5.73 ms) | **5.3×** |
+| Islands-router nav | 919 | **5,478** (p99 6.90 ms) | **5,514** (p99 4.08 ms) | **6.0×** |
+| `POST /api/get_count` | 1,166 | **6,207** (p99 6.17 ms) | **6,299** (p99 3.41 ms) | **5.4×** |
+| `POST /api/increment_count` | 1,149 | **5,668** (p99 6.44 ms) | **5,767** (p99 3.88 ms) | **5.0×** |
+| `GET /api/hello` (JSON) | 1,255 | **8,002** (p99 5.43 ms) | **7,964** (p99 2.36 ms) | **6.4×** |
+| Static `counter.js` | 389–395 | **7,856** (p99 5.64 ms) | **7,773** (p99 2.29 ms) | **20.2×** |
+
 ## Open
 
 - Routed SSR now costs about 2.7 µs against 0.9 µs without a router (down from

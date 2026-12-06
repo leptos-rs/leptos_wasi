@@ -24,6 +24,7 @@ memchr = "2"
 server_fn = { version = "=0.8.13", default-features = false, features = ["axum-no-default"] }
 leptos_macro = { version = "=0.8.19", default-features = false, features = ["generic"] }
 wasi = { version = "=0.14.7", optional = true }
+wasip3 = { version = "0.10.0", default-features = false, features = ["std", "async-spawn"], optional = true }
 worker = { version = "0.9", default-features = false, features = ["http"], optional = true }
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
@@ -38,6 +39,9 @@ getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], 
 default = ["wasi"]
 # WASI Preview 2 (`wasi:http/incoming-handler@0.2`) + custom-host mailbox.
 wasi = ["dep:wasi"]
+# WASI Preview 3 (`wasi:http/handler@0.3`) for Spin 4.x / SpinKube / Wasmtime P3
+# with instance reuse and concurrent requests per instance.
+wasip3 = ["dep:wasip3", "dep:hydration_context"]
 # Cloudflare Workers (`wasm32-unknown-unknown` via the `worker` crate).
 workers = ["dep:worker", "dep:http-body", "dep:hydration_context", "dep:getrandom", "dep:getrandom03"]
 # `App::meta`: leptos_meta tags injected into `<head>`.

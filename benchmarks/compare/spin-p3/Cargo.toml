@@ -1,0 +1,28 @@
+[package]
+name = "compare-spin-p3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+compare-app = { path = "../app", features = ["ssr"] }
+leptos = { version = "=0.8.22", features = ["ssr"] }
+leptos-wasi-lean = { path = "../../..", default-features = false, features = ["wasip3", "meta", "nonce", "islands-router", "external-hydration"] }
+talc = "5"
+wasip3 = { version = "0.10.0", default-features = false, features = ["std", "async-spawn"] }
+
+[workspace]
+
+[patch.crates-io]
+leptos = { path = "../../../vendor/leptos" }
+leptos_meta = { path = "../../../vendor/leptos_meta" }
+leptos_router = { path = "../../../vendor/leptos_router" }
+tachys = { path = "../../../vendor/tachys" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

@@ -917,6 +917,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hydration_context",
  "leptos",
  "leptos_macro",
  "leptos_meta",

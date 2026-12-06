@@ -95,20 +95,54 @@ thread_local! {
 }
 
 /// Per-request headers installed on the reactive [`leptos::prelude::Owner`]
-/// under `workers` so concurrent interleaved `fetch()` calls in one isolate
-/// never share `thread_local!` request state.
-#[cfg(feature = "workers")]
+/// under `workers` or `wasip3` so concurrent interleaved requests in one
+/// instance never share `thread_local!` request state.
+#[cfg(any(feature = "workers", feature = "wasip3"))]
 #[derive(Clone)]
 pub(crate) struct WorkerRequestHeaders(
     pub(crate) std::sync::Arc<LazyWorkerHeaders>,
 );
 
-#[cfg(feature = "workers")]
+#[cfg(any(feature = "workers", feature = "wasip3"))]
 pub(crate) struct LazyWorkerHeaders {
     loaded: std::sync::OnceLock<HeaderMap>,
-    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+    #[cfg(all(
+        feature = "workers",
+        target_arch = "wasm32",
+        not(target_feature = "atomics")
+    ))]
     raw: Option<SyncWebRequest>,
+    #[cfg(all(
+        feature = "wasip3",
+        target_arch = "wasm32",
+        not(target_feature = "atomics")
+    ))]
+    raw_p3: Option<SyncP3Headers>,
 }
+
+#[cfg(all(
+    feature = "wasip3",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+struct SyncP3Headers(wasip3::http::types::Headers);
+
+#[cfg(all(
+    feature = "wasip3",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+// SAFETY: `wasm32` without `atomics` is single-threaded; `Owner` context is
+// only ever accessed on the same instance thread that received the request.
+unsafe impl Send for SyncP3Headers {}
+
+#[cfg(all(
+    feature = "wasip3",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
+// SAFETY: `wasm32` without `atomics` is single-threaded; see `Send` above.
+unsafe impl Sync for SyncP3Headers {}
 
 #[cfg(all(
     feature = "workers",
@@ -134,7 +168,7 @@ unsafe impl Send for SyncWebRequest {}
 // SAFETY: `wasm32` without `atomics` is single-threaded; see `Send` above.
 unsafe impl Sync for SyncWebRequest {}
 
-#[cfg(feature = "workers")]
+#[cfg(any(feature = "workers", feature = "wasip3"))]
 impl LazyWorkerHeaders {
     pub(crate) fn eager(headers: HeaderMap) -> Self {
         let loaded = std::sync::OnceLock::new();
@@ -142,24 +176,52 @@ impl LazyWorkerHeaders {
         Self {
             loaded,
             #[cfg(all(
+                feature = "workers",
                 target_arch = "wasm32",
                 not(target_feature = "atomics")
             ))]
             raw: None,
+            #[cfg(all(
+                feature = "wasip3",
+                target_arch = "wasm32",
+                not(target_feature = "atomics")
+            ))]
+            raw_p3: None,
         }
     }
 
-    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+    #[cfg(all(
+        feature = "workers",
+        target_arch = "wasm32",
+        not(target_feature = "atomics")
+    ))]
     pub(crate) fn lazy(request: worker::web_sys::Request) -> Self {
         Self {
             loaded: std::sync::OnceLock::new(),
             raw: Some(SyncWebRequest(request)),
+            #[cfg(feature = "wasip3")]
+            raw_p3: None,
+        }
+    }
+
+    #[cfg(all(
+        feature = "wasip3",
+        target_arch = "wasm32",
+        not(target_feature = "atomics")
+    ))]
+    pub(crate) fn lazy_p3(headers: wasip3::http::types::Headers) -> Self {
+        Self {
+            loaded: std::sync::OnceLock::new(),
+            #[cfg(feature = "workers")]
+            raw: None,
+            raw_p3: Some(SyncP3Headers(headers)),
         }
     }
 
     pub(crate) fn get(&self) -> &HeaderMap {
         self.loaded.get_or_init(|| {
             #[cfg(all(
+                feature = "workers",
                 target_arch = "wasm32",
                 not(target_feature = "atomics")
             ))]
@@ -167,6 +229,14 @@ impl LazyWorkerHeaders {
                 return crate::workers::header_map_from_web_headers(
                     &req.0.headers(),
                 );
+            }
+            #[cfg(all(
+                feature = "wasip3",
+                target_arch = "wasm32",
+                not(target_feature = "atomics")
+            ))]
+            if let Some(headers) = &self.raw_p3 {
+                return crate::wasip3::header_map_from_p3_headers(&headers.0);
             }
             HeaderMap::new()
         })
@@ -204,7 +274,7 @@ pub(crate) fn end() -> Option<Held> {
 /// Runs `f` with the request headers, fetching them on first use.
 /// Outside a request, `f` sees an empty map.
 pub fn with_headers<T>(f: impl FnOnce(&HeaderMap) -> T) -> T {
-    #[cfg(feature = "workers")]
+    #[cfg(any(feature = "workers", feature = "wasip3"))]
     if let Some(headers) =
         leptos::prelude::use_context::<WorkerRequestHeaders>()
     {

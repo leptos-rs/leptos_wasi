@@ -1,5 +1,6 @@
 target/
 .wrangler/
+.spin/
 examples/cf-counter/build/
 benchmarks/compare/workers/build/
 **/*.rs.bk

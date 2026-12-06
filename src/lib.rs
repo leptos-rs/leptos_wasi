@@ -33,6 +33,8 @@ mod io;
 mod request;
 mod routes;
 mod split;
+#[cfg(feature = "wasip3")]
+pub mod wasip3;
 #[cfg(feature = "workers")]
 pub mod workers;
 
@@ -145,15 +147,15 @@ pub(crate) struct Overrides {
 }
 
 /// Per-request [`Overrides`] stored on the reactive [`Owner`] under `workers`
-/// so concurrent interleaved `fetch()` calls in one isolate never share
+/// or `wasip3` so concurrent interleaved requests in one instance never share
 /// `thread_local!` response state.
-#[cfg(feature = "workers")]
+#[cfg(any(feature = "workers", feature = "wasip3"))]
 #[derive(Clone, Default)]
 pub(crate) struct WorkerOverrides(
     std::sync::Arc<std::sync::Mutex<Option<Overrides>>>,
 );
 
-#[cfg(feature = "workers")]
+#[cfg(any(feature = "workers", feature = "wasip3"))]
 impl WorkerOverrides {
     pub(crate) fn apply(&self, reply: &mut Reply) {
         let taken = self
@@ -182,7 +184,7 @@ thread_local! {
 
 impl ResponseOptions {
     fn edit(change: impl FnOnce(&mut Overrides)) {
-        #[cfg(feature = "workers")]
+        #[cfg(any(feature = "workers", feature = "wasip3"))]
         if let Some(slot) = leptos::prelude::use_context::<WorkerOverrides>() {
             let mut guard = slot
                 .0
@@ -240,7 +242,7 @@ impl ResponseOptions {
     }
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) fn apply_overrides(reply: &mut Reply, mut o: Overrides) {
     if let Some(status) = o.status {
         reply.status = status;
@@ -267,12 +269,12 @@ pub fn use_response() -> ResponseOptions {
 }
 
 /// The reactive scope a streamed reply must be polled in.
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) struct Scope {
     pub(crate) owner: Owner,
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 impl Scope {
     pub(crate) fn new() -> Self {
         Self {
@@ -1019,7 +1021,7 @@ fn render(
     }
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) fn page_body(
     html: impl Stream<Item = String> + 'static,
     rewrite: Option<Rewrite>,
@@ -1033,14 +1035,14 @@ pub(crate) fn page_body(
 }
 
 /// Per-page edits to the rendered HTML, only built when a feature needs one.
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) struct Rewrite {
     pub(crate) split: Option<(Split, leptos::PrefetchLazyFn)>,
     pub(crate) crossorigin: Option<(String, String)>,
     pub(crate) nonce: Option<String>,
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 impl Rewrite {
     /// Applies every edit in one scan of `<head>` and at most one copy.
     pub(crate) fn chunk(&mut self, chunk: String) -> String {
@@ -1086,19 +1088,19 @@ impl Rewrite {
 }
 
 /// Appends `kept` then `insert` to the rewritten chunk, starting it if needed.
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 fn splice(out: &mut Option<String>, capacity: usize, kept: &str, insert: &str) {
     let out = out.get_or_insert_with(|| String::with_capacity(capacity + 256));
     out.push_str(kept);
     out.push_str(insert);
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) fn internal_error() -> Reply {
     Reply::text("Internal error").with_status(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-#[cfg(any(feature = "wasi", feature = "workers"))]
+#[cfg(any(feature = "wasi", feature = "workers", feature = "wasip3"))]
 pub(crate) fn refusal(refused: Refused) -> Reply {
     let message = match refused {
         Refused::BadLength => "Invalid Content-Length",

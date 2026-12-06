@@ -1,0 +1,20 @@
+#:schema https://schemas.spinframework.dev/spin/manifest-v2/latest.json
+
+spin_manifest_version = 2
+
+[application]
+name = "compare-spin-p3"
+version = "0.1.0"
+description = "Leptos ultra WASIp3 component for Spin 4.x and SpinKube"
+
+[[trigger.http]]
+route = "/..."
+component = "compare-spin-p3"
+
+[component.compare-spin-p3]
+source = "target/wasm32-wasip2/release/compare_spin_p3.wasm"
+environment = { LEPTOS_OUTPUT_NAME = "counter", LEPTOS_SITE_ROOT = "/site", LEPTOS_SITE_PKG_DIR = "pkg" }
+
+[component.compare-spin-p3.build]
+command = "LEPTOS_OUTPUT_NAME=counter cargo build --target wasm32-wasip2 --release"
+watch = ["src/**/*.rs", "Cargo.toml"]

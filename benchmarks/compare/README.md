@@ -94,3 +94,9 @@ Notes:
 - On stock `wasmtime serve`, the lean adapter now beats the original
   `leptos_wasi` on all 7/7 endpoints (1.61× on the counter page and 1.97× on
   the about page at 4 CPUs; 1.62× and 1.68× at 1 CPU).
+- `spin-p3/` serves the same `compare-app` as a WASIp3 component
+  (`wasi:http/handler@0.3.2`) for Spin 4.x / SpinKube (`spin.toml`,
+  `spinkube.yaml`), lifting 1-CPU Spin 4.3.0 throughput 4.9×–20.2× over WASIp2
+  via instance reuse (4,428–4,933 req/s counter, 5,682–5,702 req/s about,
+  6,207–6,299 req/s `get_count`, 5,668–5,767 req/s `increment_count`,
+  7,964–8,002 req/s `hello`, 7,773–7,856 req/s static `counter.js`).
